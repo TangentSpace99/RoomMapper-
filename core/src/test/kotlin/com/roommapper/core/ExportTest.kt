@@ -123,3 +123,29 @@ class DepthFusionTest {
         assertEquals(0, DepthFusion.integrate(acc, d2, 10, 10, 10, conf, 10, 10f, 10f, 5f, 5f, FloatArray(16).also { it[0] = 1f; it[5] = 1f; it[10] = 1f; it[15] = 1f }))
     }
 }
+
+class SubmapTest {
+    private fun trans(x: Float, y: Float, z: Float) = Mat4.identity().also { it[12] = x; it[13] = y; it[14] = z }
+
+    @Test fun invertAndMul() {
+        val m = floatArrayOf(0f, 1f, 0f, 0f, -1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 2f, 3f, 4f, 1f) // 90deg about z + translation
+        val id = Mat4.mul(m, Mat4.invertRigid(m))
+        for (i in 0 until 16) assertEquals(Mat4.identity()[i], id[i], 1e-5f)
+    }
+
+    @Test fun anchorCorrectionMovesEarlierGeometry() {
+        val store = SubmapStore()
+        val a0 = trans(0f, 0f, 0f); val a1 = trans(5f, 0f, 0f)
+        repeat(3) {
+            store.accumulatorFor(0, a0).add(1.0, 1.0, 1.0)
+            store.accumulatorFor(1, a1).add(0.0, 1.0, 0.0)  // world (5,1,0) before correction
+        }
+        var m = store.merged(2f)
+        assertEquals(2, m.size)
+        assertTrue((0 until 2).any { kotlin.math.abs(m.x[it] - 5f) < 0.03f })
+        store.updatePoses(mapOf(1 to trans(5.3f, 0f, -0.2f)))   // loop closure shifts submap 1
+        m = store.merged(2f)
+        assertTrue((0 until 2).any { kotlin.math.abs(m.x[it] - 5.3f) < 0.03f && kotlin.math.abs(m.z[it] + 0.2f) < 0.03f })
+        assertEquals(6, store.totalAdded.toInt()); assertEquals(2, store.count)
+    }
+}

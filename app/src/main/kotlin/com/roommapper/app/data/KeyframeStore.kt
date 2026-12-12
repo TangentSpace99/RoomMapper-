@@ -10,7 +10,10 @@ class Keyframe(
     val roomIndex: Int, val jpeg: ByteArray, val rotation: Int, val srcW: Int, val srcH: Int,
     val depth: ShortArray, val dw: Int, val dh: Int, val rowStride: Int,
     val fx: Float, val fy: Float, val cx: Float, val cy: Float, val pose: FloatArray,
-)
+    val anchorId: Int = -1, val localPose: FloatArray? = null,
+) {
+    fun withWorldPose(p: FloatArray) = Keyframe(roomIndex, jpeg, rotation, srcW, srcH, depth, dw, dh, rowStride, fx, fy, cx, cy, p, anchorId, localPose)
+}
 
 class KeyframeStore(context: Context) {
     private val root = File(context.filesDir, "scans")

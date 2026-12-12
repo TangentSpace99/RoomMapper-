@@ -9,6 +9,7 @@ import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.os.Build
 import android.view.Surface
+import com.google.ar.core.Anchor
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
 import com.google.ar.core.Config
@@ -20,6 +21,7 @@ import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.CameraNotAvailableException
 import com.google.ar.core.exceptions.NotYetAvailableException
 import com.roommapper.core.FrameSignals
+import com.roommapper.core.Mat4
 import java.nio.ByteOrder
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -32,6 +34,8 @@ class DepthFrame(
     val depth: ShortArray, val w: Int, val h: Int, val rowStride: Int,
     val conf: ByteArray?, val confStride: Int,
     val fx: Float, val fy: Float, val cx: Float, val cy: Float, val pose: FloatArray,
+    /** Submap this frame belongs to (-1 = world frame), the anchor's world pose and the camera pose in the anchor frame. */
+    val anchorId: Int = -1, val anchorPose: FloatArray = Mat4.identity(), val localPose: FloatArray = pose,
 )
 
 /** Camera image prepared for the 2D detector together with what is needed to lift detections into 3D. */
@@ -44,6 +48,7 @@ interface ScanSink {
     fun onArStatus(s: ArStatus, depthSupported: Boolean, message: String? = null)
     fun onSignals(s: FrameSignals)
     fun onDepth(f: DepthFrame)
+    fun onAnchorPoses(poses: Map<Int, FloatArray>)
     fun onFeaturePoints(xyzc: FloatArray)
     fun onDetectionInput(d: DetectionInput)
     fun wantsDetection(nowMs: Long): Boolean
@@ -66,6 +71,9 @@ class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
     private var lastProcess = 0L; private var lastFwd: FloatArray? = null; private var lastTs = 0L
     private var lastPcTs = 0L
     private var angSpeed = 0.0
+    private val anchors = LinkedHashMap<Int, Anchor>()
+    private var curAnchor = -1; private var nextAnchorId = 0; private var anchorFrames = 0
+    private val anchorM = FloatArray(16)
 
     /** Call from Activity/Compose onResume. */
     fun resume(activity: Activity) {
@@ -106,7 +114,7 @@ class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
     }
 
     fun pause() { session?.pause() }
-    fun close() { session?.close(); session = null }
+    fun close() { anchors.clear(); curAnchor = -1; session?.close(); session = null }
 
     @Suppress("DEPRECATION")
     private fun rotationOf(a: Activity): Int =
@@ -141,6 +149,8 @@ class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
 
         cam.pose.toMatrix(poseM, 0)
         updateAngularSpeed(frame.timestamp)
+        if (tracking) ensureAnchor(s, cam)
+        publishAnchors()
         val le = frame.lightEstimate
         val light = if (le.state == LightEstimate.State.VALID) le.pixelIntensity.toDouble() else Double.NaN
         val reason = cam.trackingFailureReason
@@ -169,6 +179,22 @@ class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
         }
     }
 
+    /** New submap anchor every ~8 s of scanning or 2 m of travel, so loop-closure corrections can move old geometry. */
+    private fun ensureAnchor(s: Session, cam: Camera) {
+        val cur = anchors[curAnchor]
+        val far = cur != null && run { val a = cur.pose; val p = cam.pose; val dx = a.tx() - p.tx(); val dy = a.ty() - p.ty(); val dz = a.tz() - p.tz(); dx * dx + dy * dy + dz * dz > 4f }
+        if ((cur == null || far || ++anchorFrames > 80) && anchors.size < 300) {
+            try { val a = s.createAnchor(cam.pose); anchors[++nextAnchorId] = a; curAnchor = nextAnchorId; anchorFrames = 0 } catch (e: Exception) { }
+        }
+    }
+
+    private fun publishAnchors() {
+        if (anchors.isEmpty()) return
+        val out = HashMap<Int, FloatArray>()
+        for ((id, a) in anchors) if (a.trackingState == TrackingState.TRACKING) { val m = FloatArray(16); a.pose.toMatrix(m, 0); out[id] = m }
+        sink.onAnchorPoses(out)
+    }
+
     private fun updateAngularSpeed(ts: Long) {
         val fwd = floatArrayOf(-poseM[8], -poseM[9], -poseM[10])
         val prev = lastFwd
@@ -195,9 +221,14 @@ class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
                 val cb = ci.planes[0].buffer; conf = ByteArray(cb.remaining()); cb.get(conf); confStride = ci.planes[0].rowStride
             }
             val intr = cam.imageIntrinsics
+            val anchor = anchors[curAnchor]
+            val anchorId = if (anchor != null && anchor.trackingState == TrackingState.TRACKING) curAnchor else -1
+            val anchorWorld = if (anchorId >= 0) { anchor!!.pose.toMatrix(anchorM, 0); anchorM.copyOf() } else Mat4.identity()
+            val local = if (anchorId >= 0) Mat4.mul(Mat4.invertRigid(anchorWorld), poseM) else poseM.copyOf()
             val sx = di.width.toFloat() / intr.imageDimensions[0]; val sy = di.height.toFloat() / intr.imageDimensions[1]
             return DepthFrame(depth, di.width, di.height, plane.rowStride / 2, conf, confStride,
-                intr.focalLength[0] * sx, intr.focalLength[1] * sy, intr.principalPoint[0] * sx, intr.principalPoint[1] * sy, poseM.copyOf())
+                intr.focalLength[0] * sx, intr.focalLength[1] * sy, intr.principalPoint[0] * sx, intr.principalPoint[1] * sy, poseM.copyOf(),
+                anchorId, anchorWorld, local)
         } catch (e: Exception) {
             return null
         } finally { di?.close(); ci?.close() }

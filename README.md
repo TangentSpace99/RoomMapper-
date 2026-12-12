@@ -4,6 +4,9 @@ Android room scanner modelled on Apple RoomPlan: scan with the camera/depth, get
 (walls, doors, windows, openings, categorised furniture boxes), a 2D floor plan with dimensions, a 3D model,
 multi-room structures, and export to USDZ / GLB / OBJ / SVG / DXF / JSON.
 
+## Drift handling
+Depth is fused into submaps attached to ARCore anchors (`SubmapStore`); when ARCore corrects its world estimate the geometry follows, and keyframe poses are re-expressed through the final anchor poses.
+
 ## Layout
 - `core/` – pure Kotlin/JVM (no Android deps), unit-tested:
   - `PointAccumulator` – voxel-hash fusion of world-frame points
@@ -36,4 +39,4 @@ no floor overlap) and places the second scan in the first one's frame.
 - Closed doors / curtained windows / fireplaces are only found with the AI pass (or the COCO detector for common furniture).
 - Merging needs a detected door in each scan (run the AI pass first if doors are closed); separate-session merge assumes the same floor level.
 - AI box localisation is approximate; mitigated by multi-view fusion and wall-plane lifting, but a single view of a window is only used if confidence >= 0.85.
-- `:app` has not been compiled in the authoring environment (no Android SDK reachable); `:core` is covered by 24 tests.
+- `:app` has not been compiled in the authoring environment (no Android SDK reachable); `:core` is covered by 26 tests; app sources were compile-checked against the real android.jar + API stubs + desktop Compose (see below).

@@ -39,7 +39,9 @@ data class ScanUiState(
 
 /** Fuses depth, runs the live room analysis and owns the scan session state. */
 class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
-    private val acc = PointAccumulator(0.04)
+    private val submaps = SubmapStore(0.04)
+    @Volatile private var anchorPoses: Map<Int, FloatArray> = emptyMap()
+    private val allAnchorPoses = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
     private val semantics = SemanticMap()
     private val analyzer = RoomAnalyzer()
     private val store = RoomStore(app)
@@ -66,13 +68,13 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
             var lastAdded = -1L
             while (isActive) {
                 delay(900)
-                val added = acc.totalAdded
-                if (added == lastAdded || acc.count < 300) continue
+                val added = submaps.totalAdded
+                if (added == lastAdded || submaps.count < 300) continue
                 lastAdded = added
-                val cloud = acc.snapshot(2f)
+                val cloud = submaps.merged(2f)
                 val room = analyzer.analyze(cloud, semantics.confirmed(2), "live", "Room ${_state.value.completedRooms.size + 1}", System.currentTimeMillis())
                 overlay.data = OverlayData.build(_state.value.completedRooms + listOfNotNull(room), cloud)
-                _state.update { it.copy(room = room, points = acc.count, hints = ScanGuidance.completeness(room)) }
+                _state.update { it.copy(room = room, points = submaps.count, hints = ScanGuidance.completeness(room)) }
             }
         }
     }
@@ -81,6 +83,10 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
     override fun onArStatus(s: ArStatus, depthSupported: Boolean, message: String?) {
         this.depthSupported = depthSupported
         _state.update { it.copy(arStatus = s, depthSupported = depthSupported, arMessage = message) }
+    }
+
+    override fun onAnchorPoses(poses: Map<Int, FloatArray>) {
+        submaps.updatePoses(poses); allAnchorPoses.putAll(poses)
     }
 
     override fun onSignals(s: FrameSignals) {
@@ -94,7 +100,7 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
     override fun onDepth(f: DepthFrame) {
         if (!busyDepth.compareAndSet(false, true)) return
         worker.execute {
-            try { DepthFusion.integrate(acc, f.depth, f.w, f.h, f.rowStride, f.conf, f.confStride, f.fx, f.fy, f.cx, f.cy, f.pose) }
+            try { DepthFusion.integrate(submaps.accumulatorFor(f.anchorId, f.anchorPose), f.depth, f.w, f.h, f.rowStride, f.conf, f.confStride, f.fx, f.fy, f.cx, f.cy, f.localPose) }
             finally { busyDepth.set(false) }
         }
     }
@@ -102,7 +108,7 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
     override fun onFeaturePoints(xyzc: FloatArray) {
         worker.execute {
             var i = 0
-            while (i + 3 < xyzc.size) { if (xyzc[i + 3] >= 0.3f) acc.add(xyzc[i].toDouble(), xyzc[i + 1].toDouble(), xyzc[i + 2].toDouble(), 1f); i += 4 }
+            while (i + 3 < xyzc.size) { if (xyzc[i + 3] >= 0.3f) submaps.accumulatorFor(-1, Mat4.identity()).add(xyzc[i].toDouble(), xyzc[i + 1].toDouble(), xyzc[i + 2].toDouble(), 1f); i += 4 }
         }
     }
 
@@ -147,7 +153,7 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
                 ImageUtil.yuvToBitmap(d.yuv, d.rotation, 1).compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
                 val f = d.depth
                 synchronized(frames) {
-                    frames.add(Keyframe(roomIdx, out.toByteArray(), d.rotation, d.srcW, d.srcH, f.depth, f.w, f.h, f.rowStride, f.fx, f.fy, f.cx, f.cy, f.pose))
+                    frames.add(Keyframe(roomIdx, out.toByteArray(), d.rotation, d.srcW, d.srcH, f.depth, f.w, f.h, f.rowStride, f.fx, f.fy, f.cx, f.cy, f.pose, f.anchorId, f.localPose))
                 }
             } finally { busyKf.set(false) }
         }
@@ -155,7 +161,7 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
 
     // ---------------------------------------------------------------- actions
     private fun finalRoom(): CapturedRoom? =
-        analyzer.analyze(acc.snapshot(2f), semantics.confirmed(2), UUID.randomUUID().toString(), "Room ${_state.value.completedRooms.size + 1}", System.currentTimeMillis())
+        analyzer.analyze(submaps.merged(2f), semantics.confirmed(2), UUID.randomUUID().toString(), "Room ${_state.value.completedRooms.size + 1}", System.currentTimeMillis())
 
     /** Finish the current room but keep the AR session so the next room shares the same world frame. */
     fun nextRoom() {
@@ -163,7 +169,7 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
             _state.update { it.copy(busy = true) }
             val room = withContext(Dispatchers.Default) { finalRoom() }
             if (room == null) { _state.update { it.copy(busy = false, error = "Not enough data for this room yet") }; return@launch }
-            acc.clear(); semantics.clear()
+            submaps.clear(); semantics.clear()
             _state.update { it.copy(busy = false, completedRooms = it.completedRooms + room, room = null, points = 0) }
         }
     }
@@ -171,19 +177,19 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
     fun finish(name: String? = null) {
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
-            val room = withContext(Dispatchers.Default) { if (acc.count >= 300) finalRoom() else null }
+            val room = withContext(Dispatchers.Default) { if (submaps.count >= 300) finalRoom() else null }
             val rooms = _state.value.completedRooms + listOfNotNull(room)
             if (rooms.isEmpty()) { _state.update { it.copy(busy = false, error = "No room could be reconstructed. Scan more of the walls and floor.") }; return@launch }
             val id = UUID.randomUUID().toString()
             val s = CapturedStructure(id, name ?: "Scan ${java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}", rooms)
-            withContext(Dispatchers.IO) { store.save(s); kfStore.save(id, synchronized(frames) { frames.toList() }) }
+            withContext(Dispatchers.IO) { store.save(s); kfStore.save(id, synchronized(frames) { frames.map { k -> val ap = allAnchorPoses[k.anchorId]; if (ap != null && k.localPose != null) k.withWorldPose(Mat4.mul(ap, k.localPose)) else k } }) }
             _state.update { it.copy(busy = false, savedId = id) }
         }
     }
 
     fun reset() {
-        acc.clear(); semantics.clear(); overlay.data = OverlayData.EMPTY
-        synchronized(frames) { frames.clear() }; lastKfPose = null
+        submaps.clear(); semantics.clear(); overlay.data = OverlayData.EMPTY
+        synchronized(frames) { frames.clear() }; lastKfPose = null; allAnchorPoses.clear()
         _state.update { ScanUiState(arStatus = it.arStatus, depthSupported = it.depthSupported, detectorReady = it.detectorReady) }
     }
 
