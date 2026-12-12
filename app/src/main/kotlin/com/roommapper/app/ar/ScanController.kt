@@ -1,0 +1,161 @@
+package com.roommapper.app.ar
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.roommapper.app.data.RoomStore
+import com.roommapper.app.ml.FurnitureDetector
+import com.roommapper.core.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class ScanUiState(
+    val arStatus: ArStatus = ArStatus.CHECKING,
+    val arMessage: String? = null,
+    val depthSupported: Boolean = true,
+    val detectorReady: Boolean = false,
+    val tracking: Boolean = false,
+    val instruction: Instruction = Instruction.NORMAL,
+    val hints: List<String> = emptyList(),
+    val points: Int = 0,
+    val room: CapturedRoom? = null,
+    val completedRooms: List<CapturedRoom> = emptyList(),
+    val busy: Boolean = false,
+    val savedId: String? = null,
+    val error: String? = null,
+)
+
+/** Fuses depth, runs the live room analysis and owns the scan session state. */
+class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
+    private val acc = PointAccumulator(0.04)
+    private val semantics = SemanticMap()
+    private val analyzer = RoomAnalyzer()
+    private val store = RoomStore(app)
+    private val worker = Executors.newSingleThreadExecutor()
+    private val busyDepth = AtomicBoolean(false)
+    private val busyDetect = AtomicBoolean(false)
+    private val detector: FurnitureDetector? by lazy { FurnitureDetector(app).takeIf { it.ready } }
+    @Volatile private var lastDetectMs = 0L
+    @Volatile private var depthSupported = true
+    private var pendingInstr = Instruction.NORMAL; private var pendingCount = 0
+
+    override val overlay = OverlayRenderer()
+    private val _state = MutableStateFlow(ScanUiState())
+    val state: StateFlow<ScanUiState> = _state.asStateFlow()
+
+    init {
+        viewModelScope.launch(Dispatchers.Default) {
+            _state.update { it.copy(detectorReady = detector != null) }
+            var lastAdded = -1L
+            while (isActive) {
+                delay(900)
+                val added = acc.totalAdded
+                if (added == lastAdded || acc.count < 300) continue
+                lastAdded = added
+                val cloud = acc.snapshot(2f)
+                val room = analyzer.analyze(cloud, semantics.confirmed(2), "live", "Room ${_state.value.completedRooms.size + 1}", System.currentTimeMillis())
+                overlay.data = OverlayData.build(_state.value.completedRooms + listOfNotNull(room), cloud)
+                _state.update { it.copy(room = room, points = acc.count, hints = ScanGuidance.completeness(room)) }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- ScanSink
+    override fun onArStatus(s: ArStatus, depthSupported: Boolean, message: String?) {
+        this.depthSupported = depthSupported
+        _state.update { it.copy(arStatus = s, depthSupported = depthSupported, arMessage = message) }
+    }
+
+    override fun onSignals(s: FrameSignals) {
+        var ins = ScanGuidance.instruction(s)
+        if (!s.tracking && ins == Instruction.NORMAL) ins = Instruction.LOW_TEXTURE
+        // debounce: switch only after 4 consecutive agreeing samples
+        if (ins == pendingInstr) pendingCount++ else { pendingInstr = ins; pendingCount = 1 }
+        _state.update { cur -> if (pendingCount >= 4 || cur.instruction == ins) cur.copy(tracking = s.tracking, instruction = ins) else cur.copy(tracking = s.tracking) }
+    }
+
+    override fun onDepth(f: DepthFrame) {
+        if (!busyDepth.compareAndSet(false, true)) return
+        worker.execute {
+            try { DepthFusion.integrate(acc, f.depth, f.w, f.h, f.rowStride, f.conf, f.confStride, f.fx, f.fy, f.cx, f.cy, f.pose) }
+            finally { busyDepth.set(false) }
+        }
+    }
+
+    override fun onFeaturePoints(xyzc: FloatArray) {
+        worker.execute {
+            var i = 0
+            while (i + 3 < xyzc.size) { if (xyzc[i + 3] >= 0.3f) acc.add(xyzc[i].toDouble(), xyzc[i + 1].toDouble(), xyzc[i + 2].toDouble(), 1f); i += 4 }
+        }
+    }
+
+    override fun wantsDetection(nowMs: Long): Boolean =
+        detector != null && nowMs - lastDetectMs > 1000 && !busyDetect.get()
+
+    override fun onDetectionInput(d: DetectionInput) {
+        if (!busyDetect.compareAndSet(false, true)) return
+        lastDetectMs = System.currentTimeMillis()
+        worker.execute {
+            try {
+                val det = detector ?: return@execute
+                for (r in det.detect(d.bitmap)) {
+                    val (sx, sy) = ImageUtil.toSourceImage(r.cx, r.cy, d.rotation, d.srcW, d.srcH)
+                    val f = d.depth
+                    val dx = (sx * f.w / d.srcW).toInt().coerceIn(0, f.w - 1); val dy = (sy * f.h / d.srcH).toInt().coerceIn(0, f.h - 1)
+                    val depth = DepthFusion.sample(f.depth, f.w, f.h, f.rowStride, dx, dy, 3)
+                    if (depth.isNaN() || depth > 6.0) continue
+                    val p = DepthFusion.unproject(dx.toFloat(), dy.toFloat(), depth.toFloat(), f.fx, f.fy, f.cx, f.cy, f.pose)
+                    semantics.add(Detection3D(r.category, p, r.score))
+                }
+            } finally { busyDetect.set(false) }
+        }
+    }
+
+    // ---------------------------------------------------------------- actions
+    private fun finalRoom(): CapturedRoom? =
+        analyzer.analyze(acc.snapshot(2f), semantics.confirmed(2), UUID.randomUUID().toString(), "Room ${_state.value.completedRooms.size + 1}", System.currentTimeMillis())
+
+    /** Finish the current room but keep the AR session so the next room shares the same world frame. */
+    fun nextRoom() {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val room = withContext(Dispatchers.Default) { finalRoom() }
+            if (room == null) { _state.update { it.copy(busy = false, error = "Not enough data for this room yet") }; return@launch }
+            acc.clear(); semantics.clear()
+            _state.update { it.copy(busy = false, completedRooms = it.completedRooms + room, room = null, points = 0) }
+        }
+    }
+
+    fun finish(name: String? = null) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val room = withContext(Dispatchers.Default) { if (acc.count >= 300) finalRoom() else null }
+            val rooms = _state.value.completedRooms + listOfNotNull(room)
+            if (rooms.isEmpty()) { _state.update { it.copy(busy = false, error = "No room could be reconstructed. Scan more of the walls and floor.") }; return@launch }
+            val id = UUID.randomUUID().toString()
+            val s = CapturedStructure(id, name ?: "Scan ${java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}", rooms)
+            withContext(Dispatchers.IO) { store.save(s) }
+            _state.update { it.copy(busy = false, savedId = id) }
+        }
+    }
+
+    fun reset() {
+        acc.clear(); semantics.clear(); overlay.data = OverlayData.EMPTY
+        _state.update { ScanUiState(arStatus = it.arStatus, depthSupported = it.depthSupported, detectorReady = it.detectorReady) }
+    }
+
+    fun clearError() = _state.update { it.copy(error = null) }
+    fun consumeSaved() = _state.update { it.copy(savedId = null) }
+
+    override fun onCleared() { worker.shutdown(); detector?.close() }
+}
