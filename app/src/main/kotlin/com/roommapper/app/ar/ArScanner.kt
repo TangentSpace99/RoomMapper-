@@ -12,6 +12,8 @@ import android.view.Surface
 import com.google.ar.core.Anchor
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
+import com.google.ar.core.CameraConfig
+import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
 import com.google.ar.core.Frame
 import com.google.ar.core.LightEstimate
@@ -58,7 +60,7 @@ interface ScanSink {
 }
 
 /** Owns the ARCore session + GL renderer for the scan screen. */
-class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
+class ArScanner(private val sink: ScanSink, private val profile: DeviceProfile) : GLSurfaceView.Renderer {
     private var session: Session? = null
     private val background = BackgroundRenderer()
     private var installRequested = false
@@ -84,6 +86,7 @@ class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
                     ArCoreApk.InstallStatus.INSTALLED -> {}
                 }
                 val s = Session(activity)
+                pickCameraConfig(s)
                 val cfg = Config(s)
                 cfg.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                 cfg.focusMode = Config.FocusMode.AUTO
@@ -116,6 +119,17 @@ class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
     fun pause() { session?.pause() }
     fun close() { anchors.clear(); curAnchor = -1; session?.close(); session = null }
 
+    /** Highest-resolution 30 fps CPU image within the device budget (Pixel 8 Pro: up to 1080p), no hardware depth requirement. */
+    private fun pickCameraConfig(s: Session) {
+        try {
+            val filter = CameraConfigFilter(s).setTargetFps(java.util.EnumSet.of(CameraConfig.TargetFps.TARGET_FPS_30))
+            val best = s.getSupportedCameraConfigs(filter)
+                .filter { it.imageSize.width * it.imageSize.height <= profile.maxCpuImagePixels }
+                .maxByOrNull { it.imageSize.width * it.imageSize.height }
+            if (best != null) s.cameraConfig = best
+        } catch (t: Throwable) { /* keep ARCore's default */ }
+    }
+
     @Suppress("DEPRECATION")
     private fun rotationOf(a: Activity): Int =
         if (Build.VERSION.SDK_INT >= 30) (a.display?.rotation ?: Surface.ROTATION_0) else a.windowManager.defaultDisplay.rotation
@@ -144,7 +158,7 @@ class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
 
         val tracking = cam.trackingState == TrackingState.TRACKING
         val now = System.currentTimeMillis()
-        if (now - lastProcess < 100) return
+        if (now - lastProcess < profile.processIntervalMs) return
         lastProcess = now
 
         cam.pose.toMatrix(poseM, 0)

@@ -30,7 +30,7 @@ fun ScanScreen(onDone: (String?) -> Unit) {
     val activity = LocalContext.current as Activity
     val vm: ScanController = viewModel()
     val st by vm.state.collectAsStateWithLifecycle()
-    val scanner = remember { ArScanner(vm) }
+    val scanner = remember { ArScanner(vm, vm.profile) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var glView by remember { mutableStateOf<GLSurfaceView?>(null) }
 

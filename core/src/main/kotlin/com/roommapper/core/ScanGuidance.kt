@@ -12,6 +12,8 @@ data class FrameSignals(
     val insufficientFeatures: Boolean = false,
     val insufficientLight: Boolean = false,
     val excessiveMotion: Boolean = false,
+    /** Camera barely translated recently: depth-from-motion (no ToF/LiDAR) degrades when only rotating. */
+    val lowParallax: Boolean = false,
 )
 
 object ScanGuidance {
@@ -25,6 +27,7 @@ object ScanGuidance {
         s.insufficientFeatures -> Instruction.LOW_TEXTURE
         !s.centerDepth.isNaN() && s.centerDepth < MIN_DEPTH -> Instruction.MOVE_AWAY
         !s.centerDepth.isNaN() && s.centerDepth > MAX_DEPTH -> Instruction.MOVE_CLOSER
+        s.lowParallax -> Instruction.MOVE_SIDEWAYS
         else -> Instruction.NORMAL
     }
 

@@ -100,6 +100,7 @@ class GuidanceTest {
         assertEquals(Instruction.MOVE_AWAY, ScanGuidance.instruction(FrameSignals(centerDepth = 0.3)))
         assertEquals(Instruction.MOVE_CLOSER, ScanGuidance.instruction(FrameSignals(centerDepth = 6.0)))
         assertEquals(Instruction.NORMAL, ScanGuidance.instruction(FrameSignals(centerDepth = 2.0, light = 0.5)))
+        assertEquals(Instruction.MOVE_SIDEWAYS, ScanGuidance.instruction(FrameSignals(centerDepth = 2.0, lowParallax = true)))
     }
 }
 

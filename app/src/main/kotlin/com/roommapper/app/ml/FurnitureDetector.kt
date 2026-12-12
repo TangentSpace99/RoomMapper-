@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 import com.roommapper.core.Category
@@ -12,14 +13,19 @@ import com.roommapper.core.SemanticMap
 /** 2D detection result in the coordinates of the (rotated, upright) bitmap that was analysed. */
 data class Det2D(val category: Category, val score: Float, val cx: Float, val cy: Float)
 
-/** On-device EfficientDet-Lite0 (COCO) via MediaPipe; maps COCO labels to RoomPlan-style categories. */
-class FurnitureDetector(context: Context) : AutoCloseable {
-    private val detector: ObjectDetector? = try {
+/** On-device EfficientDet-Lite2 (COCO) via MediaPipe; maps COCO labels to RoomPlan-style categories. */
+class FurnitureDetector(context: Context, useGpu: Boolean = true) : AutoCloseable {
+    private fun create(context: Context, model: String, delegate: Delegate): ObjectDetector? = try {
         val opts = ObjectDetector.ObjectDetectorOptions.builder()
-            .setBaseOptions(BaseOptions.builder().setModelAssetPath("efficientdet_lite0.tflite").build())
-            .setScoreThreshold(0.45f).setMaxResults(12).setRunningMode(RunningMode.IMAGE).build()
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath(model).setDelegate(delegate).build())
+            .setScoreThreshold(0.4f).setMaxResults(20).setRunningMode(RunningMode.IMAGE).build()
         ObjectDetector.createFromOptions(context, opts)
     } catch (t: Throwable) { null }
+
+    // EfficientDet-Lite2 (more accurate) on the GPU; fall back to CPU, then to the smaller model.
+    private val detector: ObjectDetector? =
+        (if (useGpu) create(context, "efficientdet_lite2.tflite", Delegate.GPU) else null)
+            ?: create(context, "efficientdet_lite2.tflite", Delegate.CPU)
 
     val ready get() = detector != null
 

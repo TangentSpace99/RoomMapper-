@@ -4,6 +4,11 @@ Android room scanner modelled on Apple RoomPlan: scan with the camera/depth, get
 (walls, doors, windows, openings, categorised furniture boxes), a 2D floor plan with dimensions, a 3D model,
 multi-room structures, and export to USDZ / GLB / OBJ / SVG / DXF / JSON.
 
+## Pixel 8 Pro profile
+No LiDAR/ToF is exposed to ARCore on the Pixel 8 Pro, so depth is ARCore depth-from-motion (needs camera translation; the app coaches
+"step or sway sideways" when you only rotate). `DeviceProfile` uses the Tensor G3 headroom: 1080p CPU camera config, 20 Hz depth
+fusion, EfficientDet-Lite2 on the GPU delegate (CPU fallback), 2 Hz detection, up to 300 AI keyframes, 600 ms live re-analysis.
+
 ## Drift handling
 Depth is fused into submaps attached to ARCore anchors (`SubmapStore`); when ARCore corrects its world estimate the geometry follows, and keyframe poses are re-expressed through the final anchor poses.
 

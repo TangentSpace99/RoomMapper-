@@ -97,5 +97,5 @@ data class CapturedStructure(val id: String, val name: String, val rooms: List<C
 enum class Instruction(val text: String) {
     NORMAL(""), MOVE_CLOSER("Move closer to the wall"), MOVE_AWAY("Move away from the wall"),
     SLOW_DOWN("Slow down"), TURN_ON_LIGHT("More light needed"), LOW_TEXTURE("Point at textured surfaces"),
-    SCAN_CEILING("Tilt up to scan the ceiling"), SCAN_FLOOR("Tilt down to scan the floor"),
+    MOVE_SIDEWAYS("Step or sway sideways: depth needs motion"), SCAN_CEILING("Tilt up to scan the ceiling"), SCAN_FLOOR("Tilt down to scan the floor"),
 }

@@ -22,13 +22,13 @@ class PostProcessor(private val client: AiClient) {
             val obs = ArrayList<OpeningObs>(); val sem = SemanticMap()
             for (k in list) {
                 val dets = client.detect(k.jpeg)
-                val bw = if (k.rotation == 90 || k.rotation == 270) k.srcH else k.srcW
-                val bh = if (k.rotation == 90 || k.rotation == 270) k.srcW else k.srcH
+                val bw = (if (k.rotation == 90 || k.rotation == 270) k.srcH else k.srcW) / k.sub
+                val bh = (if (k.rotation == 90 || k.rotation == 270) k.srcW else k.srcH) / k.sub
                 for (d in dets) {
                     val kind = AiVision.OPENING_LABELS[d.label]
                     if (kind != null) {
                         fun ray(fx: Double, fy: Double): Ray {
-                            val (sx, sy) = ImageUtil.toSourceImage((fx * bw).toFloat(), (fy * bh).toFloat(), k.rotation, k.srcW, k.srcH, 1)
+                            val (sx, sy) = ImageUtil.toSourceImage((fx * bw).toFloat(), (fy * bh).toFloat(), k.rotation, k.srcW, k.srcH, k.sub)
                             val dx = sx * k.dw / k.srcW; val dy = sy * k.dh / k.srcH
                             val (o, dir) = DepthFusion.ray(dx, dy, k.fx, k.fy, k.cx, k.cy, k.pose)
                             return Ray(o, dir)
@@ -38,7 +38,7 @@ class PostProcessor(private val client: AiClient) {
                         SemanticRefiner.observeOpening(room, kind, rays, d.score)?.let { obs.add(it) }
                     } else {
                         val cat = SemanticMap.fromAiLabel(d.label) ?: continue
-                        val (sx, sy) = ImageUtil.toSourceImage((((d.x0 + d.x1) / 2) * bw).toFloat(), (((d.y0 + d.y1) / 2) * bh).toFloat(), k.rotation, k.srcW, k.srcH, 1)
+                        val (sx, sy) = ImageUtil.toSourceImage((((d.x0 + d.x1) / 2) * bw).toFloat(), (((d.y0 + d.y1) / 2) * bh).toFloat(), k.rotation, k.srcW, k.srcH, k.sub)
                         val dx = (sx * k.dw / k.srcW).toInt().coerceIn(0, k.dw - 1); val dy = (sy * k.dh / k.srcH).toInt().coerceIn(0, k.dh - 1)
                         val depth = DepthFusion.sample(k.depth, k.dw, k.dh, k.rowStride, dx, dy, 3)
                         if (depth.isNaN() || depth > 7.0) continue

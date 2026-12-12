@@ -39,6 +39,7 @@ data class ScanUiState(
 
 /** Fuses depth, runs the live room analysis and owns the scan session state. */
 class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
+    val profile = DeviceProfile.detect(app)
     private val submaps = SubmapStore(0.04)
     @Volatile private var anchorPoses: Map<Int, FloatArray> = emptyMap()
     private val allAnchorPoses = java.util.concurrent.ConcurrentHashMap<Int, FloatArray>()
@@ -53,7 +54,7 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
     private val worker = Executors.newSingleThreadExecutor()
     private val busyDepth = AtomicBoolean(false)
     private val busyDetect = AtomicBoolean(false)
-    private val detector: FurnitureDetector? by lazy { FurnitureDetector(app).takeIf { it.ready } }
+    private val detector: FurnitureDetector? by lazy { FurnitureDetector(app, profile.gpuDetector).takeIf { it.ready } }
     @Volatile private var lastDetectMs = 0L
     @Volatile private var depthSupported = true
     private var pendingInstr = Instruction.NORMAL; private var pendingCount = 0
@@ -67,7 +68,7 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
             _state.update { it.copy(detectorReady = detector != null) }
             var lastAdded = -1L
             while (isActive) {
-                delay(900)
+                delay(profile.analysisIntervalMs)
                 val added = submaps.totalAdded
                 if (added == lastAdded || submaps.count < 300) continue
                 lastAdded = added
@@ -89,7 +90,11 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
         submaps.updatePoses(poses); allAnchorPoses.putAll(poses)
     }
 
-    override fun onSignals(s: FrameSignals) {
+    @Volatile private var lowParallax = false
+    private val posHist = ArrayDeque<FloatArray>() // t(ms), x, y, z
+
+    override fun onSignals(sig: FrameSignals) {
+        val s = sig.copy(lowParallax = lowParallax)
         var ins = ScanGuidance.instruction(s)
         if (!s.tracking && ins == Instruction.NORMAL) ins = Instruction.LOW_TEXTURE
         // debounce: switch only after 4 consecutive agreeing samples
@@ -98,6 +103,13 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
     }
 
     override fun onDepth(f: DepthFrame) {
+        val now = System.currentTimeMillis().toFloat()
+        posHist.addLast(floatArrayOf(now, f.pose[12], f.pose[13], f.pose[14]))
+        while (posHist.size > 1 && now - posHist.first()[0] > 4000f) posHist.removeFirst()
+        lowParallax = posHist.size > 20 && now - posHist.first()[0] > 3000f && posHist.let { h ->
+            var maxD = 0f
+            for (p in h) { val dx = p[1] - h.first()[1]; val dy = p[2] - h.first()[2]; val dz = p[3] - h.first()[3]; maxD = maxOf(maxD, dx * dx + dy * dy + dz * dz) }
+            maxD < 0.04f }
         if (!busyDepth.compareAndSet(false, true)) return
         worker.execute {
             try { DepthFusion.integrate(submaps.accumulatorFor(f.anchorId, f.anchorPose), f.depth, f.w, f.h, f.rowStride, f.conf, f.confStride, f.fx, f.fy, f.cx, f.cy, f.localPose) }
@@ -113,7 +125,7 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
     }
 
     override fun wantsDetection(nowMs: Long): Boolean =
-        detector != null && nowMs - lastDetectMs > 1000 && !busyDetect.get()
+        detector != null && nowMs - lastDetectMs > profile.detectIntervalMs && !busyDetect.get()
 
     override fun onDetectionInput(d: DetectionInput) {
         if (!busyDetect.compareAndSet(false, true)) return
@@ -136,12 +148,14 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
 
     // keyframes for the post-scan AI pass: every ~0.3 m of motion or ~25 degrees of turn
     override fun wantsKeyframe(pose: FloatArray, nowMs: Long): Boolean {
-        if (busyKf.get() || nowMs - lastKfMs < 600 || synchronized(frames) { frames.size } >= 150) return false
+        if (busyKf.get() || nowMs - lastKfMs < 600 || synchronized(frames) { frames.size } >= profile.keyframeMax) return false
         val p = lastKfPose ?: return true
         val dist = Math.sqrt(((pose[12] - p[12]) * (pose[12] - p[12]) + (pose[13] - p[13]) * (pose[13] - p[13]) + (pose[14] - p[14]) * (pose[14] - p[14])).toDouble())
         val dot = (pose[8] * p[8] + pose[9] * p[9] + pose[10] * p[10]).coerceIn(-1f, 1f)
         return dist > 0.3 || Math.toDegrees(Math.acos(dot.toDouble())) > 25.0
     }
+
+    private fun kfSub(d: DetectionInput) = if (maxOf(d.srcW, d.srcH) > 1700) 2 else 1
 
     override fun onKeyframe(d: DetectionInput) {
         if (!busyKf.compareAndSet(false, true)) return
@@ -150,10 +164,10 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
         worker.execute {
             try {
                 val out = java.io.ByteArrayOutputStream()
-                ImageUtil.yuvToBitmap(d.yuv, d.rotation, 1).compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+                ImageUtil.yuvToBitmap(d.yuv, d.rotation, kfSub(d)).compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
                 val f = d.depth
                 synchronized(frames) {
-                    frames.add(Keyframe(roomIdx, out.toByteArray(), d.rotation, d.srcW, d.srcH, f.depth, f.w, f.h, f.rowStride, f.fx, f.fy, f.cx, f.cy, f.pose, f.anchorId, f.localPose))
+                    frames.add(Keyframe(roomIdx, out.toByteArray(), d.rotation, d.srcW, d.srcH, f.depth, f.w, f.h, f.rowStride, f.fx, f.fy, f.cx, f.cy, f.pose, f.anchorId, f.localPose, kfSub(d)))
                 }
             } finally { busyKf.set(false) }
         }
