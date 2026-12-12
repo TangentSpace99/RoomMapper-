@@ -73,3 +73,27 @@ class AnalyzerTest {
         assertNull(RoomAnalyzer().analyze(PointAccumulator().snapshot()))
     }
 }
+
+class RobustnessTest {
+    @Test fun noisyPartialScan() {
+        val s = SyntheticScene(yawDeg = 12.0, offset = Vec3(-2.0, 0.7, 5.0), noise = 0.018, seed = 5)
+        val X = Vec3(1.0, 0.0, 0.0); val Y = Vec3(0.0, 1.0, 0.0); val Z = Vec3(0.0, 0.0, 1.0)
+        val W = 4.6; val D = 3.8; val H = 2.7
+        s.patch(Vec3(0.0, 0.0, 0.0), X, W, Z, D, skip = { u, v -> u > 3.5 && v > 2.5 })     // floor, missing corner
+        s.patch(Vec3(0.0, 0.0, 0.0), X, W, Y, H, skip = { u, _ -> u in 3.0..3.6 })          // wall z=0 with unscanned strip
+        s.patch(Vec3(0.0, 0.0, D), X, W, Y, H)
+        s.patch(Vec3(0.0, 0.0, 0.0), Z, D, Y, H)
+        s.patch(Vec3(W, 0.0, 0.0), Z, D, Y, H)
+        s.patch(Vec3(0.0, H, 0.0), X, W, Z, D, skip = { u, v -> (u * 5 + v * 3).toInt() % 4 != 0 })
+        // stray noise through "windows"
+        repeat(300) { s.add(s.rnd.nextDouble() * 10 - 3, s.rnd.nextDouble() * 3, 8 + s.rnd.nextDouble() * 5, 1) }
+        s.box(2.3, 1.9, 1.6, 0.9, 0.0, 0.74, solid = false)
+        val r = RoomAnalyzer().analyze(s.acc.snapshot(2f))
+        assertNotNull(r)
+        assertTrue(r.closed, "closed")
+        assertEquals(4, r.walls.size)
+        assertEquals(W * D, r.floorArea, 0.9)
+        assertEquals(H, r.height, 0.1)
+        assertEquals(1, r.objects.size, r.objects.toString())
+    }
+}

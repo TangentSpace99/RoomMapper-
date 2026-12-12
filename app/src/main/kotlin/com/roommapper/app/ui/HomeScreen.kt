@@ -24,18 +24,18 @@ import java.util.Date
 fun HomeScreen(onScan: () -> Unit, onOpen: (String) -> Unit) {
     val ctx = LocalContext.current
     val store = remember { RoomStore(ctx) }
-    var items by remember { mutableStateOf(store.list()) }
+    var scans by remember { mutableStateOf(store.list()) }
     var toDelete by remember { mutableStateOf<StructureSummary?>(null) }
     Scaffold(
         topBar = { TopAppBar(title = { Text("RoomMapper") }) },
         floatingActionButton = { ExtendedFloatingActionButton(onClick = onScan, icon = { Icon(Icons.Default.Add, null) }, text = { Text("Scan room") }) },
     ) { pad ->
-        if (items.isEmpty()) {
+        if (scans.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(pad).padding(32.dp), Alignment.Center) {
                 Text("No scans yet.\nTap “Scan room”, then walk slowly around the room pointing at walls, floor, ceiling and furniture.", style = MaterialTheme.typography.bodyLarge)
             }
         } else LazyColumn(Modifier.padding(pad), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(items, key = { it.id }) { s ->
+            items(scans, key = { it.id }) { s ->
                 Card(Modifier.fillMaxWidth().clickable { onOpen(s.id) }) {
                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -51,7 +51,7 @@ fun HomeScreen(onScan: () -> Unit, onOpen: (String) -> Unit) {
     }
     toDelete?.let { s ->
         AlertDialog(onDismissRequest = { toDelete = null }, title = { Text("Delete “${s.name}”?") },
-            confirmButton = { TextButton(onClick = { store.delete(s.id); items = store.list(); toDelete = null }) { Text("Delete") } },
+            confirmButton = { TextButton(onClick = { store.delete(s.id); scans = store.list(); toDelete = null }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancel") } })
     }
 }

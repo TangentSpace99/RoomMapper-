@@ -35,8 +35,7 @@ fun PlanView(rooms: List<CapturedRoom>, imperial: Boolean, modifier: Modifier = 
         val pad = 70f
         val base = min((size.width - 2 * pad) / (maxX - minX).toFloat().coerceAtLeast(0.5f), (size.height - 2 * pad) / (maxZ - minZ).toFloat().coerceAtLeast(0.5f))
         val s = base * zoom
-        fun px(x: Double, z: Double) = Offset(((x - minX).toFloat()) * s + pad + pan.x + (size.width - 2 * pad - (maxX - minX).toFloat() * base) / 2 * 0f,
-            ((z - minZ).toFloat()) * s + pad + pan.y)
+        fun px(x: Double, z: Double) = Offset((x - minX).toFloat() * s + pad + pan.x, (z - minZ).toFloat() * s + pad + pan.y)
         fun p(v: Vec2) = px(v.x, v.z)
         val txt = Paint().apply { isAntiAlias = true; textAlign = Paint.Align.CENTER }
         for (r in rooms) {
