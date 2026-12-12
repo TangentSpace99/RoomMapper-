@@ -78,4 +78,25 @@ object DepthFusion {
         val p = unproject(px, py, 1f, fx, fy, cx, cy, pose)
         return o to (p - o).norm()
     }
+
+    /**
+     * Integrate a dense metric depth map (metres, NaN = none); only pixels with [mask] set (or all if null).
+     * Used for network-filled pixels, typically with a lower [weight] than raw ARCore depth.
+     */
+    fun integrateMetres(
+        acc: PointAccumulator, depth: FloatArray, mask: BooleanArray?, w: Int, h: Int,
+        fx: Float, fy: Float, cx: Float, cy: Float, pose: FloatArray, weight: Float = 0.6f,
+    ): Int {
+        var n = 0
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            if (mask != null && !mask[i]) continue
+            val d = depth[i]; if (d.isNaN()) continue
+            val xc = (x - cx) * d / fx; val yc = -(y - cy) * d / fy; val zc = -d
+            acc.add((pose[0] * xc + pose[4] * yc + pose[8] * zc + pose[12]).toDouble(), (pose[1] * xc + pose[5] * yc + pose[9] * zc + pose[13]).toDouble(),
+                (pose[2] * xc + pose[6] * yc + pose[10] * zc + pose[14]).toDouble(), weight)
+            n++
+        }
+        return n
+    }
 }
