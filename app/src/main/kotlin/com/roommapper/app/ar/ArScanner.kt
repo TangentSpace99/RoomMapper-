@@ -36,7 +36,7 @@ class DepthFrame(
 
 /** Camera image prepared for the 2D detector together with what is needed to lift detections into 3D. */
 class DetectionInput(
-    val bitmap: android.graphics.Bitmap, val rotation: Int, val srcW: Int, val srcH: Int,
+    val yuv: YuvFrame, val rotation: Int, val srcW: Int, val srcH: Int,
     val depth: DepthFrame,
 )
 
@@ -207,8 +207,7 @@ class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
         try {
             frame.acquireCameraImage().use { img ->
                 val rot = ((sensorOrientation - rotationDegrees(displayRotation)) + 360) % 360
-                val bmp = ImageUtil.yuvToBitmap(img, rot)
-                sink.onDetectionInput(DetectionInput(bmp, rot, img.width, img.height, depth))
+                sink.onDetectionInput(DetectionInput(ImageUtil.copy(img), rot, img.width, img.height, depth))
             }
         } catch (e: Exception) { /* image not available yet */ }
     }
@@ -217,7 +216,7 @@ class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
         try {
             frame.acquireCameraImage().use { img ->
                 val rot = ((sensorOrientation - rotationDegrees(displayRotation)) + 360) % 360
-                sink.onKeyframe(DetectionInput(ImageUtil.yuvToBitmap(img, rot, 1), rot, img.width, img.height, depth))
+                sink.onKeyframe(DetectionInput(ImageUtil.copy(img), rot, img.width, img.height, depth))
             }
         } catch (e: Exception) { }
     }

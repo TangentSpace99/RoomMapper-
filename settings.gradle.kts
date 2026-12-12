@@ -1,22 +1,19 @@
-// The Android app needs an Android SDK; the pure-Kotlin :core builds/tests without one.
+// :core (pure Kotlin) builds anywhere. :app needs the Android SDK (Android Studio sets it up).
+// Set ROOMMAPPER_CORE_ONLY=1 to skip :app and the Google Maven repository (e.g. on CI without an SDK).
 pluginManagement {
-    val sdk = System.getenv("ANDROID_HOME") != null || System.getenv("ANDROID_SDK_ROOT") != null ||
-        file("local.properties").let { it.exists() && it.readText().contains("sdk.dir") }
     repositories {
-        if (sdk) google()
+        if (System.getenv("ROOMMAPPER_CORE_ONLY") == null) google()
         mavenCentral()
         gradlePluginPortal()
     }
 }
-val hasSdk = System.getenv("ANDROID_HOME") != null || System.getenv("ANDROID_SDK_ROOT") != null ||
-    file("local.properties").let { it.exists() && it.readText().contains("sdk.dir") }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
     repositories {
-        if (hasSdk) google()
+        if (System.getenv("ROOMMAPPER_CORE_ONLY") == null) google()
         mavenCentral()
     }
 }
 rootProject.name = "RoomMapper"
 include(":core")
-if (hasSdk) include(":app") else println("No Android SDK found: skipping :app (core only)")
+if (System.getenv("ROOMMAPPER_CORE_ONLY") == null) include(":app")

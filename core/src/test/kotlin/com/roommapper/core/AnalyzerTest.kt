@@ -16,7 +16,7 @@ class AnalyzerTest {
         assertEquals(2.6, r.height, 0.06)
         assertEquals(20.0, r.floorArea, 0.5)
         val lens = r.walls.map { it.length }.sorted()
-        assertEquals(4.0, lens[0], 0.08); assertEquals(5.0, lens[3], 0.08)
+        assertEquals(4.0, lens[0], 0.04); assertEquals(5.0, lens[3], 0.04)
         assertEquals(1, r.doors.size, "door"); assertEquals(1, r.windows.size, "window")
         val d = r.doors.first(); assertEquals(0.9, d.width, 0.15); assertEquals(2.04, d.height, 0.12)
         val w = r.windows.first(); assertEquals(1.2, w.width, 0.15); assertEquals(0.9, w.v0, 0.1); assertEquals(1.2, w.height, 0.15)

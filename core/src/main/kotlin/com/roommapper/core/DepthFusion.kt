@@ -6,7 +6,7 @@ import kotlin.math.sqrt
 /** Backprojects ARCore depth images into the world frame and fuses them into a [PointAccumulator]. */
 object DepthFusion {
     /**
-     * @param depth DEPTH16 samples (low 13 bits = millimetres), row-major with [rowStride] shorts per row.
+     * @param depth DEPTH16 samples (unsigned millimetres; ARCore's depth image uses all 16 bits), row-major with [rowStride] shorts per row.
      * @param conf optional 8-bit confidence (255 = best) with [confStride] bytes per row; null = accept all.
      * @param fx,fy,cx,cy intrinsics already scaled to the depth image resolution (x right, y down).
      * @param pose column-major 4x4 camera-to-world matrix (ARCore Camera.pose: x right, y up, -z forward).
@@ -24,7 +24,7 @@ object DepthFusion {
         while (y < h) {
             var x = 0
             while (x < w) {
-                val d = (depth[y * rowStride + x].toInt() and 0x1FFF) * 0.001f
+                val d = (depth[y * rowStride + x].toInt() and 0xFFFF) * 0.001f
                 if (d in minDepth..maxDepth && (conf == null || (conf[y * confStride + x].toInt() and 0xFF) >= minConf)) {
                     val xc = (x - cx) * d / fx; val yc = -(y - cy) * d / fy; val zc = -d
                     val wx = pose[0] * xc + pose[4] * yc + pose[8] * zc + pose[12]
@@ -45,7 +45,7 @@ object DepthFusion {
     fun centerDepth(depth: ShortArray, w: Int, h: Int, rowStride: Int, conf: ByteArray?, confStride: Int, minConf: Int = 100): Double {
         val v = ArrayList<Float>()
         for (y in h / 3 until 2 * h / 3 step 2) for (x in w / 3 until 2 * w / 3 step 2) {
-            val d = (depth[y * rowStride + x].toInt() and 0x1FFF) * 0.001f
+            val d = (depth[y * rowStride + x].toInt() and 0xFFFF) * 0.001f
             if (d > 0.1f && (conf == null || (conf[y * confStride + x].toInt() and 0xFF) >= minConf)) v.add(d)
         }
         if (v.isEmpty()) return Double.NaN
@@ -56,7 +56,7 @@ object DepthFusion {
     fun sample(depth: ShortArray, w: Int, h: Int, rowStride: Int, px: Int, py: Int, radius: Int = 2): Double {
         val v = ArrayList<Float>()
         for (y in (py - radius).coerceAtLeast(0)..(py + radius).coerceAtMost(h - 1)) for (x in (px - radius).coerceAtLeast(0)..(px + radius).coerceAtMost(w - 1)) {
-            val d = (depth[y * rowStride + x].toInt() and 0x1FFF) * 0.001f
+            val d = (depth[y * rowStride + x].toInt() and 0xFFFF) * 0.001f
             if (d > 0.1f) v.add(d)
         }
         if (v.isEmpty()) return Double.NaN

@@ -16,8 +16,8 @@ multi-room structures, and export to USDZ / GLB / OBJ / SVG / DXF / JSON.
   (`assets/efficientdet_lite0.tflite`), library, plan/3D viewers, share/export.
 
 ## Build
-- Core tests (no SDK needed): `./gradlew :core:test`
-- App: install Android SDK (API 35), set `ANDROID_HOME` or `local.properties`, then `./gradlew :app:installDebug`.
+- Open the folder in Android Studio (it creates `local.properties`) and run the `app` configuration, or `./gradlew :app:installDebug`.
+- Core tests without an SDK: `ROOMMAPPER_CORE_ONLY=1 ./gradlew :core:test`
   Requires a device with Google Play Services for AR. Depth API devices (ToF or supported depth-from-motion) give best results.
 
 ## Post-scan AI pass (optional)

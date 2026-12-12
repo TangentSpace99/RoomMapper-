@@ -66,6 +66,7 @@ class OverlayRenderer {
     @Volatile var data: OverlayData = OverlayData.EMPTY
 
     fun init() {
+        cachedFor = null
         program = GlUtil.program(
             "uniform mat4 uMvp; uniform float uPoint; attribute vec3 aPos; attribute vec4 aCol; varying vec4 vCol; void main(){ gl_Position = uMvp * vec4(aPos,1.0); gl_PointSize = uPoint; vCol = aCol; }",
             "precision mediump float; varying vec4 vCol; void main(){ gl_FragColor = vCol; }")
@@ -74,24 +75,30 @@ class OverlayRenderer {
     }
 
     private fun direct(a: FloatArray): FloatBuffer = ByteBuffer.allocateDirect(a.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(a); position(0) }
+    private var cachedFor: OverlayData? = null
+    private var lineBuf: FloatBuffer? = null
+    private var pointBuf: FloatBuffer? = null
 
     fun draw(mvp: FloatArray) {
         val d = data
+        if (cachedFor !== d) { // re-upload only when the model changed (not every frame)
+            lineBuf = if (d.lines.isEmpty()) null else direct(d.lines); pointBuf = if (d.points.isEmpty()) null else direct(d.points); cachedFor = d
+        }
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
         GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glUseProgram(program); GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-        fun run(arr: FloatArray, mode: Int, size: Float) {
-            if (arr.isEmpty()) return
-            val b = direct(arr); val stride = 7 * 4
+        fun run(arr: FloatArray, buf: FloatBuffer?, mode: Int, size: Float) {
+            if (arr.isEmpty() || buf == null) return
+            val b = buf; val stride = 7 * 4
             b.position(0); GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, stride, b); GLES20.glEnableVertexAttribArray(aPos)
             b.position(3); GLES20.glVertexAttribPointer(aCol, 4, GLES20.GL_FLOAT, false, stride, b); GLES20.glEnableVertexAttribArray(aCol)
             GLES20.glUniform1f(uPoint, size)
             GLES20.glDrawArrays(mode, 0, arr.size / 7)
             GLES20.glDisableVertexAttribArray(aPos); GLES20.glDisableVertexAttribArray(aCol)
         }
-        run(d.points, GLES20.GL_POINTS, 5f)
+        run(d.points, pointBuf, GLES20.GL_POINTS, 5f)
         GLES20.glLineWidth(4f)
-        run(d.lines, GLES20.GL_LINES, 1f)
+        run(d.lines, lineBuf, GLES20.GL_LINES, 1f)
         GLES20.glDisable(GLES20.GL_BLEND)
     }
 }

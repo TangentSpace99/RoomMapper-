@@ -3,24 +3,37 @@ package com.roommapper.app.ar
 import android.graphics.Bitmap
 import android.media.Image
 
+/** Raw copy of a YUV_420_888 image so conversion can happen off the GL thread. */
+class YuvFrame(
+    val width: Int, val height: Int,
+    val y: ByteArray, val yRow: Int, val yPix: Int,
+    val u: ByteArray, val uRow: Int, val uPix: Int,
+    val v: ByteArray, val vRow: Int, val vPix: Int,
+)
+
 object ImageUtil {
+    private fun bytes(b: java.nio.ByteBuffer): ByteArray { val a = ByteArray(b.remaining()); b.duplicate().get(a); return a }
+
+    fun copy(img: Image): YuvFrame {
+        val p = img.planes
+        return YuvFrame(img.width, img.height, bytes(p[0].buffer), p[0].rowStride, p[0].pixelStride,
+            bytes(p[1].buffer), p[1].rowStride, p[1].pixelStride, bytes(p[2].buffer), p[2].rowStride, p[2].pixelStride)
+    }
+
     /**
      * Converts a YUV_420_888 camera image to an upright ARGB bitmap, subsampled by 2,
      * rotated clockwise by [rotation] degrees (0/90/180/270).
      */
-    fun yuvToBitmap(img: Image, rotation: Int, sub: Int = 2): Bitmap {
+    fun yuvToBitmap(img: YuvFrame, rotation: Int, sub: Int = 2): Bitmap {
         val w = img.width / sub; val h = img.height / sub
-        val yP = img.planes[0]; val uP = img.planes[1]; val vP = img.planes[2]
-        val yB = yP.buffer; val uB = uP.buffer; val vB = vP.buffer
         val ow = if (rotation == 90 || rotation == 270) h else w
         val oh = if (rotation == 90 || rotation == 270) w else h
         val out = IntArray(ow * oh)
         for (y in 0 until h) for (x in 0 until w) {
             val sx = x * sub; val sy = y * sub
-            val yy = yB.get(sy * yP.rowStride + sx * yP.pixelStride).toInt() and 0xFF
-            val ci = (sy / 2) * uP.rowStride + (sx / 2) * uP.pixelStride
-            val u = (uB.get(ci).toInt() and 0xFF) - 128
-            val v = (vB.get((sy / 2) * vP.rowStride + (sx / 2) * vP.pixelStride).toInt() and 0xFF) - 128
+            val yy = img.y[sy * img.yRow + sx * img.yPix].toInt() and 0xFF
+            val u = (img.u[(sy / 2) * img.uRow + (sx / 2) * img.uPix].toInt() and 0xFF) - 128
+            val v = (img.v[(sy / 2) * img.vRow + (sx / 2) * img.vPix].toInt() and 0xFF) - 128
             val r = (yy + 1.402f * v).toInt().coerceIn(0, 255)
             val g = (yy - 0.344f * u - 0.714f * v).toInt().coerceIn(0, 255)
             val b = (yy + 1.772f * u).toInt().coerceIn(0, 255)

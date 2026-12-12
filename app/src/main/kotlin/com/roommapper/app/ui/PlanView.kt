@@ -51,7 +51,7 @@ fun PlanView(rooms: List<CapturedRoom>, imperial: Boolean, modifier: Modifier = 
                 drawIntoCanvas { cv -> txt.color = android.graphics.Color.WHITE; txt.textSize = 11 * density * 1f; val q = p(c); cv.nativeCanvas.drawText(o.category.label, q.x, q.y + 4f, txt) }
             }
             for (w in r.walls) {
-                val off = w.normal * (-w.thickness / 2); val t = (w.thickness * s).coerceAtLeast(4f)
+                val off = w.normal * (-w.thickness / 2); val t = (w.thickness * s).toFloat().coerceAtLeast(4f)
                 val ops = w.openings.sortedBy { it.u0 }
                 var u = 0.0
                 fun seg(a: Double, b: Double) { if (b - a > 1e-3) drawLine(Color(0xFFE8ECF0), p(w.at(a) + off), p(w.at(b) + off), strokeWidth = t) }

@@ -115,7 +115,7 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
         worker.execute {
             try {
                 val det = detector ?: return@execute
-                for (r in det.detect(d.bitmap)) {
+                for (r in det.detect(ImageUtil.yuvToBitmap(d.yuv, d.rotation, 2))) {
                     val (sx, sy) = ImageUtil.toSourceImage(r.cx, r.cy, d.rotation, d.srcW, d.srcH)
                     val f = d.depth
                     val dx = (sx * f.w / d.srcW).toInt().coerceIn(0, f.w - 1); val dy = (sy * f.h / d.srcH).toInt().coerceIn(0, f.h - 1)
@@ -144,7 +144,7 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
         worker.execute {
             try {
                 val out = java.io.ByteArrayOutputStream()
-                d.bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+                ImageUtil.yuvToBitmap(d.yuv, d.rotation, 1).compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
                 val f = d.depth
                 synchronized(frames) {
                     frames.add(Keyframe(roomIdx, out.toByteArray(), d.rotation, d.srcW, d.srcH, f.depth, f.w, f.h, f.rowStride, f.fx, f.fy, f.cx, f.cy, f.pose))

@@ -39,7 +39,7 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
         val (floor, ceil) = findLevels(ps) ?: return null
         val rawWalls = extractWalls(ps, floor, ceil)
         if (rawWalls.isEmpty()) return null
-        val snapped = dropInnerParallel(snapOrientation(rawWalls))
+        val snapped = refineWithPoints(dropInnerParallel(snapOrientation(rawWalls)), ps, floor, ceil)
         val closed = closeCorners(snapped)
         val (loopWalls, polygon) = buildLoop(closed)
         val h = ceil - floor
@@ -92,7 +92,7 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
     }
 
     // ---------------------------------------------------------------- walls
-    internal class Seg(var a: Vec2, var b: Vec2, val inliers: List<Vec2>) {
+    internal class Seg(var a: Vec2, var b: Vec2, val inliers: List<Vec2>, val snapped: Boolean = false) {
         val dir get() = (b - a).norm()
         val len get() = a.dist(b)
     }
@@ -200,7 +200,7 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
                 val mid = (s.a + s.b) * 0.5
                 val t0 = (s.a - mid).dot(d); val t1 = (s.b - mid).dot(d)
                 val base = nrm * off + d * mid.dot(d)
-                Seg(base + d * t0, base + d * t1, s.inliers)
+                Seg(base + d * t0, base + d * t1, s.inliers, true)
             }
         }
     }
@@ -232,6 +232,38 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
             if (t1 - t0 >= 0.5 * si.len && si.len <= 0.9 * sj.len) drop.add(i)
         }
         return segs.filterIndexed { i, _ -> i !in drop }
+    }
+
+    /**
+     * Sub-centimetre wall planes: re-fit each wall on the fused 3D points in a thin band around it
+     * (above clutter height), using robust trimming; keeps snapped directions, refits free ones.
+     */
+    internal fun refineWithPoints(segs: List<Seg>, ps: PointSet, floor: Double, ceil: Double): List<Seg> {
+        val y0 = floor + 0.4; val y1 = ceil - 0.3
+        return segs.map { s ->
+            var d = s.dir; var n = d.perp(); var off = (s.a).dot(n)
+            val tA = s.a.dot(d); val tB = s.b.dot(d)
+            for (iter in 0 until 3) {
+                val band = if (iter == 0) 0.08 else 0.045
+                val perp = ArrayList<Double>(); val ts = ArrayList<Double>(); val pts = ArrayList<Vec2>()
+                for (i in 0 until ps.size) {
+                    val y = ps.y[i]; if (y < y0 || y > y1) continue
+                    val q = Vec2(ps.x[i].toDouble(), ps.z[i].toDouble())
+                    val t = q.dot(d); if (t < tA - 0.1 || t > tB + 0.1) continue
+                    val e = q.dot(n) - off
+                    if (abs(e) <= band) { perp.add(q.dot(n)); ts.add(t); pts.add(q) }
+                }
+                if (perp.size < 30) break
+                perp.sort(); off = perp[perp.size / 2]
+                if (!s.snapped && iter < 2) {
+                    val (c, dd) = Geom.fitLine(pts)
+                    d = if (dd.dot(d) >= 0) dd else dd * -1.0; n = d.perp(); off = c.dot(n)
+                }
+            }
+            val a = d * s.a.dot(d) + n * off
+            val b = d * s.b.dot(d) + n * off
+            Seg(a, b, s.inliers, s.snapped)
+        }
     }
 
     internal fun closeCorners(segs: List<Seg>): List<Seg> {
