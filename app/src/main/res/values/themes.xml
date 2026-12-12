@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.RoomMapper" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">#101418</item>
+    </style>
+</resources>

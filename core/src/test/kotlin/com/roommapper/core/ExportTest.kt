@@ -92,3 +92,34 @@ class ExportTest {
         assertEquals(200_000, a.count)
     }
 }
+
+class GuidanceTest {
+    @Test fun priorities() {
+        assertEquals(Instruction.TURN_ON_LIGHT, ScanGuidance.instruction(FrameSignals(light = 0.02, angularSpeed = 3.0)))
+        assertEquals(Instruction.SLOW_DOWN, ScanGuidance.instruction(FrameSignals(angularSpeed = 2.0)))
+        assertEquals(Instruction.MOVE_AWAY, ScanGuidance.instruction(FrameSignals(centerDepth = 0.3)))
+        assertEquals(Instruction.MOVE_CLOSER, ScanGuidance.instruction(FrameSignals(centerDepth = 6.0)))
+        assertEquals(Instruction.NORMAL, ScanGuidance.instruction(FrameSignals(centerDepth = 2.0, light = 0.5)))
+    }
+}
+
+class DepthFusionTest {
+    @Test fun backprojectsPlane() {
+        val w = 160; val h = 120
+        val depth = ShortArray(w * h) { 2000 }
+        val acc = PointAccumulator(0.04)
+        val pose = FloatArray(16).also { it[0] = 1f; it[5] = 1f; it[10] = 1f; it[15] = 1f; it[13] = 1.5f } // camera at y=1.5, looking down -z
+        val n = DepthFusion.integrate(acc, depth, w, h, w, null, 0, 100f, 100f, 80f, 60f, pose)
+        assertTrue(n > 5000)
+        val ps = acc.snapshot(1f)
+        assertTrue(ps.z.all { kotlin.math.abs(it + 2.0f) < 0.05f })
+        assertTrue(ps.y.max() > 1.5f && ps.y.min() < 1.5f) // image-up maps to world +Y
+        assertEquals(2.0, DepthFusion.centerDepth(depth, w, h, w, null, 0), 1e-6)
+    }
+    @Test fun rejectsLowConfidenceAndFar() {
+        val depth = ShortArray(100) { 8000 }; val acc = PointAccumulator()
+        assertEquals(0, DepthFusion.integrate(acc, depth, 10, 10, 10, null, 0, 10f, 10f, 5f, 5f, FloatArray(16).also { it[0] = 1f; it[5] = 1f; it[10] = 1f; it[15] = 1f }))
+        val d2 = ShortArray(100) { 1500 }; val conf = ByteArray(100) { 10 }
+        assertEquals(0, DepthFusion.integrate(acc, d2, 10, 10, 10, conf, 10, 10f, 10f, 5f, 5f, FloatArray(16).also { it[0] = 1f; it[5] = 1f; it[10] = 1f; it[15] = 1f }))
+    }
+}
