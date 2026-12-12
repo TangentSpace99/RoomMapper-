@@ -1,0 +1,94 @@
+package com.roommapper.core
+
+import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.ZipInputStream
+import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.test.*
+
+class ExportTest {
+    private val room: CapturedRoom by lazy {
+        val s = SyntheticScene(); rectRoom(s, 5.0, 4.0, 2.6)
+        s.box(3.0, 2.0, 1.4, 0.8, 0.0, 0.75, solid = false)
+        RoomAnalyzer().analyze(s.acc.snapshot(1f), name = "Living & Dining")!!
+    }
+
+    @Test fun json_roundtrip() {
+        val back = CapturedRoom.fromJson(room.toJson())
+        assertEquals(room, back)
+        val st = CapturedStructure("s", "House", listOf(room, room))
+        assertEquals(st, CapturedStructure.fromJson(st.toJson()))
+    }
+
+    @Test fun mesh_is_watertight_per_box_and_nonempty() {
+        val m = MeshBuilder.build(listOf(room))
+        assertTrue(m.nodes.any { it.name == "Floor" } && m.nodes.any { it.name.startsWith("Wall_") })
+        assertTrue(m.nodes.any { it.name.startsWith("Door_") } && m.nodes.any { it.name.startsWith("Window_") })
+        for (n in m.nodes) { assertTrue(n.indices.all { it in 0 until n.positions.size / 3 }); assertEquals(0, n.indices.size % 3) }
+        // floor triangulation area == polygon area
+        val fl = m.nodes.first { it.name == "Floor" }
+        var a = 0.0
+        for (t in 0 until fl.triangleCount) {
+            val p = { i: Int -> Triple(fl.positions[fl.indices[t * 3 + i] * 3], fl.positions[fl.indices[t * 3 + i] * 3 + 1], fl.positions[fl.indices[t * 3 + i] * 3 + 2]) }
+            val (a0, b0, c0) = Triple(p(0), p(1), p(2))
+            a += kotlin.math.abs((b0.first - a0.first) * (c0.third - a0.third) - (c0.first - a0.first) * (b0.third - a0.third)) / 2
+            // floor normal must face up
+            assertTrue(fl.normals[fl.indices[t * 3] * 3 + 1] > 0.9f)
+        }
+        assertEquals(room.floorArea, a, 0.01)
+    }
+
+    @Test fun lShapeTriangulation() {
+        val poly = listOf(Vec2(0.0, 0.0), Vec2(6.0, 0.0), Vec2(6.0, 2.0), Vec2(3.0, 2.0), Vec2(3.0, 4.0), Vec2(0.0, 4.0))
+        val tris = MeshBuilder.triangulate(poly)
+        assertEquals(4, tris.size)
+        assertEquals(18.0, tris.sumOf { Geom.polygonArea(listOf(poly[it[0]], poly[it[1]], poly[it[2]])) }, 1e-9)
+    }
+
+    @Test fun glb_is_valid() {
+        val b = GlbExporter.export(MeshBuilder.build(listOf(room)))
+        val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0x46546C67, bb.getInt(0)); assertEquals(2, bb.getInt(4)); assertEquals(b.size, bb.getInt(8))
+        val jl = bb.getInt(12); assertEquals(0x4E4F534A, bb.getInt(16))
+        val json = String(b, 20, jl)
+        val parsed = kotlinx.serialization.json.Json.parseToJsonElement(json) // valid JSON
+        assertTrue(parsed.toString().contains("accessors"))
+        assertEquals(0, jl % 4)
+        val binLen = bb.getInt(20 + jl); assertEquals(0x004E4942, bb.getInt(24 + jl))
+        assertEquals(b.size, 28 + jl + binLen)
+    }
+
+    @Test fun usdz_is_aligned_stored_zip() {
+        val b = UsdzExporter.export(MeshBuilder.build(listOf(room)))
+        val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0x04034b50, bb.getInt(0)); assertEquals(0, bb.getShort(8).toInt()) // stored
+        val nl = bb.getShort(26).toInt(); val el = bb.getShort(28).toInt()
+        assertEquals(0, (30 + nl + el) % 64)
+        val zin = ZipInputStream(ByteArrayInputStream(b)); val e = zin.nextEntry
+        assertEquals("room.usda", e.name)
+        val text = String(zin.readBytes())
+        assertTrue(text.startsWith("#usda 1.0")); assertTrue(text.contains("upAxis = \"Y\"")); assertTrue(text.contains("def Mesh"))
+    }
+
+    @Test fun svg_is_wellformed_xml_and_has_dimensions() {
+        val svg = SvgFloorPlan.render(listOf(room))
+        DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(ByteArrayInputStream(svg.toByteArray()))
+        assertTrue(svg.contains("Living &amp; Dining")); assertTrue(svg.contains("5.00 m"))
+        assertEquals("16'5\"", Units.format(5.0, true))
+    }
+
+    @Test fun obj_and_dxf() {
+        val (obj, mtl) = ObjExporter.export(MeshBuilder.build(listOf(room)))
+        assertTrue(obj.contains("\nv ") && obj.contains("\nf ") && mtl.contains("newmtl"))
+        val dxf = DxfExporter.export(listOf(room)); assertTrue(dxf.contains("WALLS") && dxf.trim().endsWith("EOF"))
+    }
+
+    @Test fun accumulatorGrowsAndAverages() {
+        val a = PointAccumulator(0.04)
+        repeat(200_000) { a.add(it * 0.05, 0.0, 0.0) }
+        assertEquals(200_000, a.count)
+        a.add(0.001, 0.0, 0.0); a.add(0.003, 0.0, 0.0)
+        assertEquals(200_000, a.count)
+    }
+}
