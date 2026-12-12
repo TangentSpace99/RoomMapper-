@@ -47,6 +47,8 @@ interface ScanSink {
     fun onFeaturePoints(xyzc: FloatArray)
     fun onDetectionInput(d: DetectionInput)
     fun wantsDetection(nowMs: Long): Boolean
+    fun wantsKeyframe(pose: FloatArray, nowMs: Long): Boolean
+    fun onKeyframe(d: DetectionInput)
     val overlay: OverlayRenderer
 }
 
@@ -155,6 +157,7 @@ class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
         if (depthFrame != null) {
             sink.onDepth(depthFrame)
             if (sink.wantsDetection(now)) captureForDetection(frame, depthFrame)
+            if (sink.wantsKeyframe(poseM, now)) captureKeyframe(frame, depthFrame)
         } else if (!depthSupported) {
             frame.acquirePointCloud().use { pc ->
                 if (pc.timestamp != lastPcTs) {
@@ -208,6 +211,15 @@ class ArScanner(private val sink: ScanSink) : GLSurfaceView.Renderer {
                 sink.onDetectionInput(DetectionInput(bmp, rot, img.width, img.height, depth))
             }
         } catch (e: Exception) { /* image not available yet */ }
+    }
+
+    private fun captureKeyframe(frame: Frame, depth: DepthFrame) {
+        try {
+            frame.acquireCameraImage().use { img ->
+                val rot = ((sensorOrientation - rotationDegrees(displayRotation)) + 360) % 360
+                sink.onKeyframe(DetectionInput(ImageUtil.yuvToBitmap(img, rot, 1), rot, img.width, img.height, depth))
+            }
+        } catch (e: Exception) { }
     }
 
     private fun rotationDegrees(r: Int) = when (r) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }

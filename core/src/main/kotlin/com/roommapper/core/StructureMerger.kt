@@ -52,4 +52,12 @@ object StructureMerger {
             x += 0.15 }
         val m = min(inP, inQ); return if (m == 0) 0.0 else both.toDouble() / m
     }
+
+    /** Merge two structures from different sessions; null if no door pair yields a non-overlapping placement. */
+    fun mergeStructures(a: CapturedStructure, b: CapturedStructure, id: String, name: String): CapturedStructure? {
+        var best: Candidate? = null
+        for (ra in a.rooms) for (rb in b.rooms) align(ra, rb).firstOrNull()?.let { if (best == null || it.score < best!!.score) best = it }
+        val c = best ?: return null
+        return CapturedStructure(id, name, a.rooms + b.rooms.map { transform(it, c).copy(id = it.id + "-m") })
+    }
 }

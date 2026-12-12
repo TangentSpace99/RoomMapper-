@@ -89,4 +89,14 @@ class RefineTest {
         val dbm = m.walls.flatMap { w -> w.openings.filter { it.kind == OpeningKind.DOOR }.map { w.at((it.u0 + it.u1) / 2) } }.single()
         assertEquals(0.12, da.dist(dbm), 0.08)
     }
+
+    @Test fun mergeStructuresAndRejectNoDoors() {
+        val sa = SyntheticScene(); rectRoom(sa, 5.0, 4.0, 2.6)
+        val a = RoomAnalyzer().analyze(sa.acc.snapshot(1f), id = "a")!!
+        val sb = SyntheticScene(yawDeg = -75.0, offset = Vec3(1.0, 0.0, 9.0)); rectRoom(sb, 3.0, 3.0, 2.6, doorU = 1.0)
+        val b = RoomAnalyzer().analyze(sb.acc.snapshot(1f), id = "b")!!
+        val m = StructureMerger.mergeStructures(CapturedStructure("1", "A", listOf(a)), CapturedStructure("2", "B", listOf(b)), "3", "A+B")
+        assertNotNull(m); assertEquals(2, m.rooms.size)
+        assertNull(StructureMerger.mergeStructures(CapturedStructure("1", "A", listOf(a.copy(walls = a.walls.map { it.copy(openings = emptyList()) }))), CapturedStructure("2", "B", listOf(b)), "x", "x"))
+    }
 }

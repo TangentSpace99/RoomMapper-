@@ -15,7 +15,7 @@ class RoomStore(context: Context) {
 
     fun save(s: CapturedStructure) { file(s.id).writeText(s.toJson()) }
     fun load(id: String): CapturedStructure? = try { CapturedStructure.fromJson(file(id).readText()) } catch (t: Throwable) { null }
-    fun delete(id: String) { file(id).delete() }
+    fun delete(id: String) { file(id).delete(); File(dir, "$id.kf").deleteRecursively() }
     fun list(): List<StructureSummary> = (dir.listFiles() ?: emptyArray()).mapNotNull { f ->
         try {
             val s = CapturedStructure.fromJson(f.readText())

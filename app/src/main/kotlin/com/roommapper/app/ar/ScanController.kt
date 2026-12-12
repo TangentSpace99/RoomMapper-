@@ -3,6 +3,8 @@ package com.roommapper.app.ar
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.roommapper.app.data.Keyframe
+import com.roommapper.app.data.KeyframeStore
 import com.roommapper.app.data.RoomStore
 import com.roommapper.app.ml.FurnitureDetector
 import com.roommapper.core.*
@@ -41,6 +43,11 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
     private val semantics = SemanticMap()
     private val analyzer = RoomAnalyzer()
     private val store = RoomStore(app)
+    private val kfStore = KeyframeStore(app)
+    private val frames = ArrayList<Keyframe>()
+    private var lastKfPose: FloatArray? = null
+    @Volatile private var lastKfMs = 0L
+    private val busyKf = AtomicBoolean(false)
     private val worker = Executors.newSingleThreadExecutor()
     private val busyDepth = AtomicBoolean(false)
     private val busyDetect = AtomicBoolean(false)
@@ -121,6 +128,31 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
         }
     }
 
+    // keyframes for the post-scan AI pass: every ~0.3 m of motion or ~25 degrees of turn
+    override fun wantsKeyframe(pose: FloatArray, nowMs: Long): Boolean {
+        if (busyKf.get() || nowMs - lastKfMs < 600 || synchronized(frames) { frames.size } >= 150) return false
+        val p = lastKfPose ?: return true
+        val dist = Math.sqrt(((pose[12] - p[12]) * (pose[12] - p[12]) + (pose[13] - p[13]) * (pose[13] - p[13]) + (pose[14] - p[14]) * (pose[14] - p[14])).toDouble())
+        val dot = (pose[8] * p[8] + pose[9] * p[9] + pose[10] * p[10]).coerceIn(-1f, 1f)
+        return dist > 0.3 || Math.toDegrees(Math.acos(dot.toDouble())) > 25.0
+    }
+
+    override fun onKeyframe(d: DetectionInput) {
+        if (!busyKf.compareAndSet(false, true)) return
+        lastKfMs = System.currentTimeMillis(); lastKfPose = d.depth.pose
+        val roomIdx = _state.value.completedRooms.size
+        worker.execute {
+            try {
+                val out = java.io.ByteArrayOutputStream()
+                d.bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
+                val f = d.depth
+                synchronized(frames) {
+                    frames.add(Keyframe(roomIdx, out.toByteArray(), d.rotation, d.srcW, d.srcH, f.depth, f.w, f.h, f.rowStride, f.fx, f.fy, f.cx, f.cy, f.pose))
+                }
+            } finally { busyKf.set(false) }
+        }
+    }
+
     // ---------------------------------------------------------------- actions
     private fun finalRoom(): CapturedRoom? =
         analyzer.analyze(acc.snapshot(2f), semantics.confirmed(2), UUID.randomUUID().toString(), "Room ${_state.value.completedRooms.size + 1}", System.currentTimeMillis())
@@ -144,13 +176,14 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
             if (rooms.isEmpty()) { _state.update { it.copy(busy = false, error = "No room could be reconstructed. Scan more of the walls and floor.") }; return@launch }
             val id = UUID.randomUUID().toString()
             val s = CapturedStructure(id, name ?: "Scan ${java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}", rooms)
-            withContext(Dispatchers.IO) { store.save(s) }
+            withContext(Dispatchers.IO) { store.save(s); kfStore.save(id, synchronized(frames) { frames.toList() }) }
             _state.update { it.copy(busy = false, savedId = id) }
         }
     }
 
     fun reset() {
         acc.clear(); semantics.clear(); overlay.data = OverlayData.EMPTY
+        synchronized(frames) { frames.clear() }; lastKfPose = null
         _state.update { ScanUiState(arStatus = it.arStatus, depthSupported = it.depthSupported, detectorReady = it.detectorReady) }
     }
 

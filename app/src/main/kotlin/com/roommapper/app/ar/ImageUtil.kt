@@ -8,15 +8,15 @@ object ImageUtil {
      * Converts a YUV_420_888 camera image to an upright ARGB bitmap, subsampled by 2,
      * rotated clockwise by [rotation] degrees (0/90/180/270).
      */
-    fun yuvToBitmap(img: Image, rotation: Int): Bitmap {
-        val w = img.width / 2; val h = img.height / 2
+    fun yuvToBitmap(img: Image, rotation: Int, sub: Int = 2): Bitmap {
+        val w = img.width / sub; val h = img.height / sub
         val yP = img.planes[0]; val uP = img.planes[1]; val vP = img.planes[2]
         val yB = yP.buffer; val uB = uP.buffer; val vB = vP.buffer
         val ow = if (rotation == 90 || rotation == 270) h else w
         val oh = if (rotation == 90 || rotation == 270) w else h
         val out = IntArray(ow * oh)
         for (y in 0 until h) for (x in 0 until w) {
-            val sx = x * 2; val sy = y * 2
+            val sx = x * sub; val sy = y * sub
             val yy = yB.get(sy * yP.rowStride + sx * yP.pixelStride).toInt() and 0xFF
             val ci = (sy / 2) * uP.rowStride + (sx / 2) * uP.pixelStride
             val u = (uB.get(ci).toInt() and 0xFF) - 128
@@ -37,14 +37,14 @@ object ImageUtil {
     }
 
     /** Maps a point in the rotated bitmap back to full-resolution (unrotated) camera-image coordinates. */
-    fun toSourceImage(xr: Float, yr: Float, rotation: Int, srcW: Int, srcH: Int): Pair<Float, Float> {
-        val w = srcW / 2f; val h = srcH / 2f // half-res source dims
+    fun toSourceImage(xr: Float, yr: Float, rotation: Int, srcW: Int, srcH: Int, sub: Int = 2): Pair<Float, Float> {
+        val w = (srcW / sub).toFloat(); val h = (srcH / sub).toFloat() // sub-sampled source dims
         val (x, y) = when (rotation) {
             90 -> yr to (h - 1 - xr)
             180 -> (w - 1 - xr) to (h - 1 - yr)
             270 -> (w - 1 - yr) to xr
             else -> xr to yr
         }
-        return (x * 2) to (y * 2)
+        return (x * sub) to (y * sub)
     }
 }

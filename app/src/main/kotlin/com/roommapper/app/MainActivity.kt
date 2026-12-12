@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
                             onOpen = { screen = Screen.Result(it) })
                         Screen.Scan -> if (hasCamera) ScanScreen(onDone = { id -> screen = if (id != null) Screen.Result(id) else Screen.Home })
                         else Box(Modifier.fillMaxSize(), Alignment.Center) { Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) { Text("Grant camera permission") } }
-                        is Screen.Result -> ResultScreen(s.id, onBack = { screen = Screen.Home })
+                        is Screen.Result -> ResultScreen(s.id, onBack = { screen = Screen.Home }, onOpen = { screen = Screen.Result(it) })
                     }
                 }
             }

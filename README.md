@@ -20,10 +20,20 @@ multi-room structures, and export to USDZ / GLB / OBJ / SVG / DXF / JSON.
 - App: install Android SDK (API 35), set `ANDROID_HOME` or `local.properties`, then `./gradlew :app:installDebug`.
   Requires a device with Google Play Services for AR. Depth API devices (ToF or supported depth-from-motion) give best results.
 
-## Known limits vs. RoomPlan
-- No LiDAR: accuracy is ARCore depth quality (typically ±3–5 cm at room scale; worse on ToF-less devices).
-- Closed doors are flat in the wall plane and are not detected geometrically; open doorways/passages and windows (as holes) are.
-- Object categories: COCO-detector classes (chair, sofa, bed, table, toilet, TV, fridge, oven, sink) plus size heuristics (storage, table, bed, sofa, chair). No washer/dryer, bathtub, stairs, fireplace yet.
-- Tall furniture flush against a wall can bias the wall plane inward.
-- Multi-room: rooms scanned in one continuous AR session share a world frame; no separate-session merging yet.
-- The `:app` module has not been compiled in the authoring environment (no Android SDK); the core is test-verified.
+## Post-scan AI pass (optional)
+While scanning, keyframes (JPEG + depth + intrinsics + pose) are recorded. In the result screen: **⋮ → Refine with AI** sends
+them to the Anthropic Messages API (vision; your own API key, entered in-app; photos leave the device, the dialog says so).
+The model returns labelled boxes for doors (incl. closed), windows (incl. curtained), doorways, washer/dryer, bathtub, stairs,
+fireplace, stove, dishwasher, fridge, etc. Openings are lifted by intersecting viewing rays with the reconstructed wall planes
+(independent of depth quality), objects via depth; both are fused over multiple views (`SemanticRefiner`, tested).
+
+## Merge scans from separate sessions
+**⋮ → Merge with another scan**: `StructureMerger` aligns rooms through a shared door/opening (width match, facing opposite,
+no floor overlap) and places the second scan in the first one's frame.
+
+## Remaining limits vs. RoomPlan
+- No LiDAR: accuracy is ARCore depth quality (about ±3–5 cm at room scale; worse without a depth sensor).
+- Closed doors / curtained windows / fireplaces are only found with the AI pass (or the COCO detector for common furniture).
+- Merging needs a detected door in each scan (run the AI pass first if doors are closed); separate-session merge assumes the same floor level.
+- AI box localisation is approximate; mitigated by multi-view fusion and wall-plane lifting, but a single view of a window is only used if confidence >= 0.85.
+- `:app` has not been compiled in the authoring environment (no Android SDK reachable); `:core` is covered by 24 tests.
