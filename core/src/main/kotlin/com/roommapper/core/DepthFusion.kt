@@ -71,4 +71,11 @@ object DepthFusion {
             (pose[1] * xc + pose[5] * yc + pose[9] * zc + pose[13]).toDouble(),
             (pose[2] * xc + pose[6] * yc + pose[10] * zc + pose[14]).toDouble())
     }
+
+    /** World-space ray (origin, unit direction) through a depth-image pixel. */
+    fun ray(px: Float, py: Float, fx: Float, fy: Float, cx: Float, cy: Float, pose: FloatArray): Pair<Vec3, Vec3> {
+        val o = Vec3(pose[12].toDouble(), pose[13].toDouble(), pose[14].toDouble())
+        val p = unproject(px, py, 1f, fx, fy, cx, cy, pose)
+        return o to (p - o).norm()
+    }
 }

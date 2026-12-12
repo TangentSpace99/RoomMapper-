@@ -42,6 +42,27 @@ class SemanticMap(private val mergeRadius: Double = 0.6) {
             else -> null
         }
 
+        /** Labels used by the post-scan AI vision model (see [AiVision]). */
+        fun fromAiLabel(label: String): Category? = when (label.lowercase()) {
+            "washer_dryer", "washer", "dryer", "washing machine" -> Category.WASHER_DRYER
+            "bathtub" -> Category.BATHTUB
+            "stairs" -> Category.STAIRS
+            "fireplace" -> Category.FIREPLACE
+            "stove", "cooktop" -> Category.STOVE
+            "dishwasher" -> Category.DISHWASHER
+            "refrigerator", "fridge" -> Category.REFRIGERATOR
+            "oven" -> Category.OVEN
+            "sink" -> Category.SINK
+            "toilet" -> Category.TOILET
+            "television", "tv" -> Category.TELEVISION
+            "sofa", "couch" -> Category.SOFA
+            "bed" -> Category.BED
+            "table" -> Category.TABLE
+            "chair" -> Category.CHAIR
+            "storage", "cabinet", "shelf", "wardrobe", "dresser" -> Category.STORAGE
+            else -> null
+        }
+
         /** Default box (w,h,d) used when only a detection exists without matching geometry. */
         fun defaultSize(c: Category): Triple<Double, Double, Double> = when (c) {
             Category.TELEVISION -> Triple(1.0, 0.6, 0.08)
@@ -53,6 +74,11 @@ class SemanticMap(private val mergeRadius: Double = 0.6) {
             Category.SOFA -> Triple(2.0, 0.85, 0.9)
             Category.BED -> Triple(2.0, 0.5, 1.6)
             Category.TABLE -> Triple(1.4, 0.75, 0.8)
+            Category.WASHER_DRYER, Category.DISHWASHER -> Triple(0.6, 0.85, 0.6)
+            Category.BATHTUB -> Triple(1.7, 0.55, 0.75)
+            Category.FIREPLACE -> Triple(1.2, 1.1, 0.4)
+            Category.STAIRS -> Triple(1.0, 2.6, 3.0)
+            Category.STORAGE -> Triple(0.9, 1.8, 0.5)
             else -> Triple(0.6, max(0.6, 0.6), 0.6)
         }
     }

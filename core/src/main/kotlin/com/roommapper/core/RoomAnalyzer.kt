@@ -39,7 +39,7 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
         val (floor, ceil) = findLevels(ps) ?: return null
         val rawWalls = extractWalls(ps, floor, ceil)
         if (rawWalls.isEmpty()) return null
-        val snapped = snapOrientation(rawWalls)
+        val snapped = dropInnerParallel(snapOrientation(rawWalls))
         val closed = closeCorners(snapped)
         val (loopWalls, polygon) = buildLoop(closed)
         val h = ceil - floor
@@ -209,6 +209,29 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
         val ab = b - a; val l2 = ab.dot(ab)
         val t = if (l2 < 1e-12) 0.0 else ((q - a).dot(ab) / l2).coerceIn(0.0, 1.0)
         return q.dist(a + ab * t)
+    }
+
+    /**
+     * Tall furniture against a wall produces a second, parallel 'wall' in front of the real one.
+     * Drop the shorter line that lies on the same side of the room centre but closer to it.
+     */
+    internal fun dropInnerParallel(segs: List<Seg>): List<Seg> {
+        if (segs.size < 3) return segs
+        val cen = segs.fold(Vec2(0.0, 0.0)) { a, s -> a + (s.a + s.b) * 0.5 } * (1.0 / segs.size)
+        val drop = HashSet<Int>()
+        for (i in segs.indices) for (j in segs.indices) {
+            if (i == j || i in drop || j in drop) continue
+            val si = segs[i]; val sj = segs[j]
+            if (abs(si.dir.cross(sj.dir)) > 0.087) continue
+            val n = sj.dir.perp()
+            val offJ = (sj.a - si.a).dot(n)             // si -> sj plane distance (sj is the 'outer' candidate)
+            val dI = (si.a - cen).dot(n); val dJ = (sj.a - cen).dot(n)
+            if (abs(offJ) !in 0.12..0.85 || dI * dJ <= 0 || abs(dJ) <= abs(dI)) continue
+            val t0 = max(min((si.a - sj.a).dot(sj.dir), (si.b - sj.a).dot(sj.dir)), 0.0)
+            val t1 = min(max((si.a - sj.a).dot(sj.dir), (si.b - sj.a).dot(sj.dir)), sj.len)
+            if (t1 - t0 >= 0.5 * si.len && si.len <= 0.9 * sj.len) drop.add(i)
+        }
+        return segs.filterIndexed { i, _ -> i !in drop }
     }
 
     internal fun closeCorners(segs: List<Seg>): List<Seg> {
@@ -398,7 +421,7 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
             if (pts.size >= p.minObjectVoxels) clusters.add(pts)
         }
         val wallAngles = walls.map { atan2(it.dir.z, it.dir.x) }
-        class Box(val cx: Double, val cz: Double, val w: Double, val d: Double, val yaw: Double, val yMin: Double, val yMax: Double, val n: Int, val lower: Double)
+        class Box(val cx: Double, val cz: Double, val w: Double, val d: Double, val yaw: Double, val yMin: Double, val yMax: Double, val n: Int, val lower: Double, val steps: Int)
         val boxes = ArrayList<Box>()
         for (c in clusters) {
             val xz = c.map { Vec2(ps.x[it].toDouble(), ps.z[it].toDouble()) }
@@ -413,13 +436,28 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
             val e = Vec2(cos(yaw), sin(yaw)); val nn = e.perp()
             var u0 = 1e18; var u1 = -1e18; var v0 = 1e18; var v1 = -1e18
             for (q in xz) { val u = q.dot(e); val v = q.dot(nn); u0 = min(u0, u); u1 = max(u1, u); v0 = min(v0, v); v1 = max(v1, v) }
+            // points within 13 cm of a wall were removed as 'wall': grow the box back to the wall surface
+            for ((axis, isU) in listOf(e to true, nn to false)) for (sgn in intArrayOf(1, -1)) {
+                for (wl in walls) {
+                    if (abs(wl.dir.dot(axis)) > 0.05) continue
+                    val pw = wl.start.dot(axis)
+                    val face = if (isU) (if (sgn > 0) u1 else u0) else (if (sgn > 0) v1 else v0)
+                    val gap = if (sgn > 0) pw - face else face - pw
+                    val tc = (Vec2((u0 + u1) / 2, 0.0).let { ctr0 -> e * ctr0.x + nn * ((v0 + v1) / 2) } - wl.start).dot(wl.dir)
+                    if (gap in -0.05..0.25 && tc in 0.0..wl.length) {
+                        if (isU) { if (sgn > 0) u1 = pw else u0 = pw } else { if (sgn > 0) v1 = pw else v0 = pw }
+                        break
+                    }
+                }
+            }
             val w = u1 - u0; val dd = v1 - v0
             val yMin = ys.min(); val yMax = ys.max()
             if (max(w, dd) < p.minObjectFootprint || yMax - floor < p.minObjectHeight) continue
             if (yMin - floor > 1.6) continue // hanging fixture, not furniture
             val ctr = e * ((u0 + u1) / 2) + nn * ((v0 + v1) / 2)
             val mid = yMin + 0.5 * (yMax - yMin)
-            boxes.add(Box(ctr.x, ctr.z, w, dd, yaw, yMin, yMax, c.size, ys.count { it < mid }.toDouble() / ys.size))
+            val axis = if (w >= dd) e else nn
+            boxes.add(Box(ctr.x, ctr.z, w, dd, yaw, yMin, yMax, c.size, ys.count { it < mid }.toDouble() / ys.size, stairSteps(xz, ys, axis, floor)))
         }
         val usedTracks = HashSet<SemanticMap.Track>()
         val objects = ArrayList<RoomObject>()
@@ -437,7 +475,7 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
                     votes.merge(t.category, t.score, Double::plus); usedTracks.add(t)
                 }
             }
-            val cat = votes.maxByOrNull { it.value }?.key ?: guess(b.w, h, b.d, grounded, nearWallDist(Vec2(b.cx, b.cz), b.w, b.d, b.yaw, walls) <= 0.25, b.lower)
+            val cat = votes.maxByOrNull { it.value }?.key ?: guess(b.w, h, b.d, grounded, nearWallDist(Vec2(b.cx, b.cz), b.w, b.d, b.yaw, walls) <= 0.25, b.lower, b.steps)
             val conf = if (votes.isNotEmpty() && b.n >= 50) Confidence.HIGH else if (b.n >= 150) Confidence.HIGH else if (b.n >= 60) Confidence.MEDIUM else Confidence.LOW
             objects.add(RoomObject("obj-$i", cat, Vec3(b.cx, bottom + h / 2, b.cz), b.w, h, b.d, b.yaw, conf))
         }
@@ -455,6 +493,16 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
         return objects
     }
 
+    /** Number of consistent 0.10–0.26 m height changes along [axis] (stair risers). */
+    internal fun stairSteps(xz: List<Vec2>, ys: List<Double>, axis: Vec2, floor: Double): Int {
+        val bins = java.util.TreeMap<Int, Double>()
+        for (i in xz.indices) { val b = floor(xz[i].dot(axis) / 0.1).toInt(); bins.merge(b, ys[i] - floor) { a, c -> max(a, c) } }
+        if (bins.size < 4) return 0
+        var up = 0; var down = 0; var prev: Double? = null
+        for (v in bins.values) { prev?.let { val d = v - it; if (d in 0.10..0.26) up++ else if (d in -0.26..-0.10) down++ }; prev = v }
+        return if (min(up, down) <= 1) max(up, down) else 0
+    }
+
     private fun nearWallDist(c: Vec2, w: Double, d: Double, yaw: Double, walls: List<Wall>): Double {
         val e = Vec2(cos(yaw), sin(yaw)); val nn = e.perp()
         val corners = listOf(1 to 1, 1 to -1, -1 to 1, -1 to -1).map { (a, b) -> c + e * (a * w / 2) + nn * (b * d / 2) }
@@ -463,13 +511,16 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
         return best
     }
 
-    internal fun guess(w: Double, h: Double, d: Double, grounded: Boolean, nearWall: Boolean, lower: Double): Category {
+    internal fun guess(w: Double, h: Double, d: Double, grounded: Boolean, nearWall: Boolean, lower: Double, steps: Int = 0): Category {
         val long = max(w, d); val short = min(w, d)
         if (!grounded) return if (long >= 0.5) Category.STORAGE else Category.OTHER
         val hollow = lower < 0.22 // little mass in the lower half: legs under a top
         return when {
+            steps >= 3 && h >= 0.5 && long >= 0.7 -> Category.STAIRS
+            h in 0.4..0.7 && long in 1.4..1.95 && short in 0.65..0.88 && nearWall && lower > 0.25 -> Category.BATHTUB
+            h in 0.8..0.95 && long in 0.5..0.75 && short in 0.5..0.75 && abs(long - short) < 0.1 && nearWall && lower > 0.3 -> Category.WASHER_DRYER
             h in 0.6..0.86 && long * short >= 0.25 && hollow -> Category.TABLE
-            h in 0.3..0.8 && long >= 1.7 && short >= 0.8 -> Category.BED
+            h in 0.3..0.8 && long >= 1.7 && short >= 0.9 -> Category.BED
             h in 0.8..1.15 && long in 1.3..3.2 && short in 0.65..1.15 -> Category.SOFA
             h in 0.35..1.2 && long <= 0.7 && short >= 0.3 -> Category.CHAIR
             h >= 0.5 && long >= 0.4 && (nearWall || h >= 1.0) -> Category.STORAGE
