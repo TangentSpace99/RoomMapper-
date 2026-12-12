@@ -6,7 +6,7 @@ import android.content.Context
 /** Processing budget chosen from the device class (Pixel 8 Pro: Tensor G3, 8+ cores, 12 GB -> HIGH). */
 data class DeviceProfile(
     val processIntervalMs: Long, val detectIntervalMs: Long, val analysisIntervalMs: Long,
-    val keyframeMax: Int, val maxCpuImagePixels: Int, val gpuDetector: Boolean, val name: String,
+    val keyframeMax: Int, val monoIntervalMs: Long, val maxCpuImagePixels: Int, val gpuDetector: Boolean, val name: String,
 ) {
     companion object {
         fun detect(ctx: Context): DeviceProfile {
@@ -15,10 +15,10 @@ data class DeviceProfile(
             val gb = mi.totalMem / (1024.0 * 1024 * 1024)
             val cores = Runtime.getRuntime().availableProcessors()
             return if (gb >= 7.0 && cores >= 8)
-                DeviceProfile(50, 500, 600, 300, 1920 * 1080, true, "high")
+                DeviceProfile(50, 500, 600, 300, 200, 1920 * 1080, true, "high")
             else if (gb >= 4.0)
-                DeviceProfile(100, 1000, 900, 150, 1280 * 720, true, "mid")
-            else DeviceProfile(150, 1500, 1500, 80, 640 * 480, false, "low")
+                DeviceProfile(100, 1000, 900, 150, 400, 1280 * 720, true, "mid")
+            else DeviceProfile(150, 1500, 1500, 80, Long.MAX_VALUE, 640 * 480, false, "low")
         }
     }
 }

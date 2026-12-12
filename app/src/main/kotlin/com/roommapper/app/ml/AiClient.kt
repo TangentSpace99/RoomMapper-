@@ -15,6 +15,9 @@ class AiSettings(context: Context) {
     var apiKey: String
         get() = p.getString("anthropic_key", "") ?: ""
         set(v) { p.edit().putString("anthropic_key", v.trim()).apply() }
+    var monoDepth: Boolean
+        get() = p.getBoolean("mono_depth", true)
+        set(v) { p.edit().putBoolean("mono_depth", v).apply() }
     var model: String
         get() = p.getString("model", "claude-sonnet-5-5") ?: "claude-sonnet-5-5"
         set(v) { p.edit().putString("model", v).apply() }

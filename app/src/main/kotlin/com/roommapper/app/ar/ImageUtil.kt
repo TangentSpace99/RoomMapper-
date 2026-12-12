@@ -60,4 +60,32 @@ object ImageUtil {
         }
         return (x * sub) to (y * sub)
     }
+
+    /** Upright nearest-neighbour ARGB bitmap of [outW]x[outH] straight from a camera Image (cheap enough for the GL thread). */
+    fun toBitmapSized(img: Image, rotation: Int, outW: Int, outH: Int): Bitmap {
+        val W = img.width.toFloat(); val H = img.height.toFloat()
+        val uw = if (rotation == 90 || rotation == 270) H else W; val uh = if (rotation == 90 || rotation == 270) W else H
+        val yP = img.planes[0]; val uP = img.planes[1]; val vP = img.planes[2]
+        val yB = yP.buffer; val uB = uP.buffer; val vB = vP.buffer
+        val out = IntArray(outW * outH)
+        for (oy in 0 until outH) for (ox in 0 until outW) {
+            val xr = (ox + 0.5f) * uw / outW; val yr = (oy + 0.5f) * uh / outH
+            val (sx, sy) = when (rotation) { 90 -> yr to (H - xr); 180 -> (W - xr) to (H - yr); 270 -> (W - yr) to xr; else -> xr to yr }
+            val ix = sx.toInt().coerceIn(0, img.width - 1); val iy = sy.toInt().coerceIn(0, img.height - 1)
+            val yy = yB.get(iy * yP.rowStride + ix * yP.pixelStride).toInt() and 0xFF
+            val u = (uB.get((iy / 2) * uP.rowStride + (ix / 2) * uP.pixelStride).toInt() and 0xFF) - 128
+            val v = (vB.get((iy / 2) * vP.rowStride + (ix / 2) * vP.pixelStride).toInt() and 0xFF) - 128
+            val r = (yy + 1.402f * v).toInt().coerceIn(0, 255); val g = (yy - 0.344f * u - 0.714f * v).toInt().coerceIn(0, 255); val b = (yy + 1.772f * u).toInt().coerceIn(0, 255)
+            out[oy * outW + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        return Bitmap.createBitmap(out, outW, outH, Bitmap.Config.ARGB_8888)
+    }
+
+    /** Continuous map from full-resolution source-image coordinates to coordinates in the upright image (rotated clockwise by [rotation]). */
+    fun sourceToUpright(x: Float, y: Float, rotation: Int, srcW: Int, srcH: Int): Pair<Float, Float> = when (rotation) {
+        90 -> (srcH - y) to x
+        180 -> (srcW - x) to (srcH - y)
+        270 -> y to (srcW - x)
+        else -> x to y
+    }
 }

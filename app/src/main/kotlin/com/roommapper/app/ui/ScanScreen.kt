@@ -90,6 +90,8 @@ fun ScanScreen(onDone: (String?) -> Unit) {
                         append(if (r.closed) " · closed" else " · open")
                     }
                 }, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+            Text(when (st.monoState) { "gpu", "cpu" -> "AI depth active (${st.monoState.uppercase()}), filling ${st.monoFill}% of pixels"; "no model" -> "AI depth: model not downloaded (Home → settings)"; "off" -> "AI depth: off"; "error" -> "AI depth: failed to start"; else -> "AI depth: waiting for a reliable fit…" },
+                color = Color(0xFFB0BEC5), style = MaterialTheme.typography.labelSmall)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = { vm.reset() }, enabled = !st.busy) { Text("Reset") }

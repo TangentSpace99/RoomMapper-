@@ -41,4 +41,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.arcore)
     implementation(libs.mediapipe.tasks.vision)
+    implementation(libs.tflite)
+    implementation(libs.tflite.gpu)
+    implementation(libs.tflite.gpu.api)
 }

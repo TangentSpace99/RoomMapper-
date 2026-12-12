@@ -9,6 +9,12 @@ No LiDAR/ToF is exposed to ARCore on the Pixel 8 Pro, so depth is ARCore depth-f
 "step or sway sideways" when you only rotate). `DeviceProfile` uses the Tensor G3 headroom: 1080p CPU camera config, 20 Hz depth
 fusion, EfficientDet-Lite2 on the GPU delegate (CPU fallback), 2 Hz detection, up to 300 AI keyframes, 600 ms live re-analysis.
 
+## Learned depth fusion (beta)
+ARCore depth-from-motion has holes on blank walls/floors. `DepthCompletion` robustly fits MiDaS-small relative inverse depth to ARCore's
+confident metric pixels per frame (`1/d = s*rel + t`, RANSAC + inlier-spread check + LS refit), rejects the frame if the fit is poor or
+the polarity is wrong, and fills only holes within ~12 px of real ARCore depth (edge-masked, 0.6 weight). The model (66 MB, MIT, SHA-256
+pinned) is downloaded on first use from Settings on the home screen and runs on the GPU delegate (CPU fallback).
+
 ## Drift handling
 Depth is fused into submaps attached to ARCore anchors (`SubmapStore`); when ARCore corrects its world estimate the geometry follows, and keyframe poses are re-expressed through the final anchor poses.
 

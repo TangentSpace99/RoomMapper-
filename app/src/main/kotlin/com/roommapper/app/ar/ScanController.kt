@@ -6,7 +6,10 @@ import androidx.lifecycle.viewModelScope
 import com.roommapper.app.data.Keyframe
 import com.roommapper.app.data.KeyframeStore
 import com.roommapper.app.data.RoomStore
+import com.roommapper.app.ml.AiSettings
 import com.roommapper.app.ml.FurnitureDetector
+import com.roommapper.app.ml.MonoDepth
+import com.roommapper.app.ml.MonoDepthModel
 import com.roommapper.core.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -32,13 +35,15 @@ data class ScanUiState(
     val points: Int = 0,
     val room: CapturedRoom? = null,
     val completedRooms: List<CapturedRoom> = emptyList(),
+    val monoState: String = "off",
+    val monoFill: Int = 0,
     val busy: Boolean = false,
     val savedId: String? = null,
     val error: String? = null,
 )
 
 /** Fuses depth, runs the live room analysis and owns the scan session state. */
-class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
+class ScanController(private val app: Application) : AndroidViewModel(app), ScanSink {
     val profile = DeviceProfile.detect(app)
     private val submaps = SubmapStore(0.04)
     @Volatile private var anchorPoses: Map<Int, FloatArray> = emptyMap()
@@ -51,6 +56,13 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
     private var lastKfPose: FloatArray? = null
     @Volatile private var lastKfMs = 0L
     private val busyKf = AtomicBoolean(false)
+    private val monoExec = Executors.newSingleThreadExecutor()
+    private val busyMono = AtomicBoolean(false)
+    private var mono: MonoDepth? = null
+    @Volatile private var monoFailed = false
+    @Volatile private var lastMonoMs = 0L
+    private val aiSettings = AiSettings(app)
+    @Volatile private var monoReady = MonoDepthModel.isReady(app)
     private val worker = Executors.newSingleThreadExecutor()
     private val busyDepth = AtomicBoolean(false)
     private val busyDetect = AtomicBoolean(false)
@@ -69,6 +81,8 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
             var lastAdded = -1L
             while (isActive) {
                 delay(profile.analysisIntervalMs)
+                monoReady = MonoDepthModel.isReady(app)
+                if (!monoReady || !aiSettings.monoDepth) _state.update { it.copy(monoState = if (!monoReady) "no model" else "off") }
                 val added = submaps.totalAdded
                 if (added == lastAdded || submaps.count < 300) continue
                 lastAdded = added
@@ -146,6 +160,38 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
         }
     }
 
+    // ---- learned depth: fill ARCore depth holes (textureless walls/floors) with a scaled MiDaS prediction
+    override fun wantsMono(nowMs: Long): Boolean =
+        !monoFailed && profile.monoIntervalMs != Long.MAX_VALUE && aiSettings.monoDepth && monoReady &&
+            nowMs - lastMonoMs > profile.monoIntervalMs && !busyMono.get()
+
+    override fun onMono(m: MonoInput) {
+        if (!busyMono.compareAndSet(false, true)) return
+        lastMonoMs = System.currentTimeMillis()
+        monoExec.execute {
+            try {
+                val net = mono ?: try { MonoDepth(app).also { mono = it } } catch (t: Throwable) { monoFailed = true; _state.update { it.copy(monoState = "error") }; return@execute }
+                val f = m.depth
+                val relNet = net.infer(m.bitmap)
+                val rel = FloatArray(f.w * f.h)
+                val n = net.size
+                val uw = if (m.rotation == 90 || m.rotation == 270) m.srcH else m.srcW
+                val uh = if (m.rotation == 90 || m.rotation == 270) m.srcW else m.srcH
+                for (y in 0 until f.h) for (x in 0 until f.w) {
+                    val (ux, uy) = ImageUtil.sourceToUpright((x + 0.5f) * m.srcW / f.w, (y + 0.5f) * m.srcH / f.h, m.rotation, m.srcW, m.srcH)
+                    val gx = (ux / uw * n - 0.5f).coerceIn(0f, n - 1.001f); val gy = (uy / uh * n - 0.5f).coerceIn(0f, n - 1.001f)
+                    val x0 = gx.toInt(); val y0 = gy.toInt(); val ax = gx - x0; val ay = gy - y0
+                    rel[y * f.w + x] = (relNet[y0 * n + x0] * (1 - ax) + relNet[y0 * n + x0 + 1] * ax) * (1 - ay) + (relNet[(y0 + 1) * n + x0] * (1 - ax) + relNet[(y0 + 1) * n + x0 + 1] * ax) * ay
+                }
+                val res = DepthCompletion.complete(f.depth, f.rowStride, f.conf, f.confStride, rel, f.w, f.h)
+                if (res == null) { _state.update { it.copy(monoState = if (net.usesGpu) "gpu:rejected" else "cpu:rejected") }; return@execute }
+                DepthFusion.integrateMetres(submaps.accumulatorFor(f.anchorId, f.anchorPose), res.depth, res.filled, f.w, f.h, f.fx, f.fy, f.cx, f.cy, f.localPose, 0.6f)
+                val pct = res.filled.count { it } * 100 / (f.w * f.h)
+                _state.update { it.copy(monoState = if (net.usesGpu) "gpu" else "cpu", monoFill = pct) }
+            } finally { busyMono.set(false) }
+        }
+    }
+
     // keyframes for the post-scan AI pass: every ~0.3 m of motion or ~25 degrees of turn
     override fun wantsKeyframe(pose: FloatArray, nowMs: Long): Boolean {
         if (busyKf.get() || nowMs - lastKfMs < 600 || synchronized(frames) { frames.size } >= profile.keyframeMax) return false
@@ -210,5 +256,5 @@ class ScanController(app: Application) : AndroidViewModel(app), ScanSink {
     fun clearError() = _state.update { it.copy(error = null) }
     fun consumeSaved() = _state.update { it.copy(savedId = null) }
 
-    override fun onCleared() { worker.shutdown(); detector?.close() }
+    override fun onCleared() { worker.shutdown(); monoExec.execute { mono?.close() }; monoExec.shutdown(); detector?.close() }
 }

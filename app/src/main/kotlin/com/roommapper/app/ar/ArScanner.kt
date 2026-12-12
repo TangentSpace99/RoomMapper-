@@ -41,6 +41,8 @@ class DepthFrame(
 )
 
 /** Camera image prepared for the 2D detector together with what is needed to lift detections into 3D. */
+class MonoInput(val bitmap: android.graphics.Bitmap, val rotation: Int, val srcW: Int, val srcH: Int, val depth: DepthFrame)
+
 class DetectionInput(
     val yuv: YuvFrame, val rotation: Int, val srcW: Int, val srcH: Int,
     val depth: DepthFrame,
@@ -54,6 +56,8 @@ interface ScanSink {
     fun onFeaturePoints(xyzc: FloatArray)
     fun onDetectionInput(d: DetectionInput)
     fun wantsDetection(nowMs: Long): Boolean
+    fun wantsMono(nowMs: Long): Boolean
+    fun onMono(m: MonoInput)
     fun wantsKeyframe(pose: FloatArray, nowMs: Long): Boolean
     fun onKeyframe(d: DetectionInput)
     val overlay: OverlayRenderer
@@ -182,6 +186,7 @@ class ArScanner(private val sink: ScanSink, private val profile: DeviceProfile) 
             sink.onDepth(depthFrame)
             if (sink.wantsDetection(now)) captureForDetection(frame, depthFrame)
             if (sink.wantsKeyframe(poseM, now)) captureKeyframe(frame, depthFrame)
+            if (sink.wantsMono(now)) captureMono(frame, depthFrame)
         } else if (!depthSupported) {
             frame.acquirePointCloud().use { pc ->
                 if (pc.timestamp != lastPcTs) {
@@ -255,6 +260,15 @@ class ArScanner(private val sink: ScanSink, private val profile: DeviceProfile) 
                 sink.onDetectionInput(DetectionInput(ImageUtil.copy(img), rot, img.width, img.height, depth))
             }
         } catch (e: Exception) { /* image not available yet */ }
+    }
+
+    private fun captureMono(frame: Frame, depth: DepthFrame) {
+        try {
+            frame.acquireCameraImage().use { img ->
+                val rot = ((sensorOrientation - rotationDegrees(displayRotation)) + 360) % 360
+                sink.onMono(MonoInput(ImageUtil.toBitmapSized(img, rot, 256, 256), rot, img.width, img.height, depth))
+            }
+        } catch (e: Exception) { }
     }
 
     private fun captureKeyframe(frame: Frame, depth: DepthFrame) {

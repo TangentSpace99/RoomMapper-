@@ -7,6 +7,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Settings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.roommapper.app.ml.AiSettings
+import com.roommapper.app.ml.MonoDepthModel
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,8 +32,15 @@ fun HomeScreen(onScan: () -> Unit, onOpen: (String) -> Unit) {
     val store = remember { RoomStore(ctx) }
     var scans by remember { mutableStateOf(store.list()) }
     var toDelete by remember { mutableStateOf<StructureSummary?>(null) }
+    var settings by remember { mutableStateOf(false) }
+    val ai = remember { AiSettings(ctx) }
+    var monoOn by remember { mutableStateOf(ai.monoDepth) }
+    var modelReady by remember { mutableStateOf(MonoDepthModel.isReady(ctx)) }
+    var dl by remember { mutableStateOf<Float?>(null) }
+    var dlError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     Scaffold(
-        topBar = { TopAppBar(title = { Text("RoomMapper") }) },
+        topBar = { TopAppBar(title = { Text("RoomMapper") }, actions = { IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Settings") } }) },
         floatingActionButton = { ExtendedFloatingActionButton(onClick = onScan, icon = { Icon(Icons.Default.Add, null) }, text = { Text("Scan room") }) },
     ) { pad ->
         if (scans.isEmpty()) {
@@ -49,6 +62,23 @@ fun HomeScreen(onScan: () -> Unit, onOpen: (String) -> Unit) {
             }
         }
     }
+    if (settings) AlertDialog(onDismissRequest = { settings = false }, title = { Text("Learned depth (beta)") },
+        text = { Column {
+            Text("Fills holes in ARCore depth (blank walls, floors) with a neural depth estimate (MiDaS small, MIT licence, ${MonoDepthModel.SIZE_MB} MB, runs on-device, scaled per frame to ARCore's metric depth and rejected when it doesn't fit).")
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) { Text("Use during scans"); Spacer(Modifier.weight(1f)); Switch(monoOn, { monoOn = it; ai.monoDepth = it }) }
+            Spacer(Modifier.height(8.dp))
+            when {
+                dl != null -> LinearProgressIndicator(progress = { dl ?: 0f }, modifier = Modifier.fillMaxWidth())
+                modelReady -> Text("Model installed.")
+                else -> Button(onClick = {
+                    dl = 0f; dlError = null
+                    scope.launch { try { withContext(Dispatchers.IO) { MonoDepthModel.download(ctx) { dl = it } }; modelReady = true } catch (e: Exception) { dlError = e.message } finally { dl = null } }
+                }) { Text("Download model (${MonoDepthModel.SIZE_MB} MB)") }
+            }
+            dlError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        } },
+        confirmButton = { TextButton(onClick = { settings = false }) { Text("Close") } })
     toDelete?.let { s ->
         AlertDialog(onDismissRequest = { toDelete = null }, title = { Text("Delete “${s.name}”?") },
             confirmButton = { TextButton(onClick = { store.delete(s.id); scans = store.list(); toDelete = null }) { Text("Delete") } },
