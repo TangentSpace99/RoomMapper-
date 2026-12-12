@@ -107,6 +107,13 @@ object Geom {
     }
 
     /** Intersection of infinite lines (p + t d) and (q + s e); null if (nearly) parallel. */
+    /** Proper (crossing) intersection of segments a-b and c-d. */
+    fun segmentsIntersect(a: Vec2, b: Vec2, c: Vec2, d: Vec2): Boolean {
+        val d1 = (b - a).cross(c - a); val d2 = (b - a).cross(d - a)
+        val d3 = (d - c).cross(a - c); val d4 = (d - c).cross(b - c)
+        return d1 * d2 < -1e-9 && d3 * d4 < -1e-9
+    }
+
     fun intersect(p: Vec2, d: Vec2, q: Vec2, e: Vec2): Vec2? {
         val den = d.cross(e)
         if (abs(den) < 1e-9) return null

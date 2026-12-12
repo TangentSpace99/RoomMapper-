@@ -22,6 +22,7 @@ object DepthCompletion {
         val minInlierRatio: Double = 0.55,
         val maxRmsRel: Double = 0.08,        // RMS relative depth error of the fit on inliers
         val inlierRel: Double = 0.06,        // inlier threshold: 6% of depth
+        val fillSlack: Double = 0.35,        // filled depth must be within this fraction of the median ARCore depth in the window
         val fillRadius: Int = 12,            // only fill within this many pixels of valid ARCore depth
         val minDepth: Double = 0.3, val maxDepth: Double = 6.0,
         val maxEdgeJump: Double = 0.08,      // skip pixels next to >8% depth jumps (flying pixels)
@@ -100,6 +101,7 @@ object DepthCompletion {
             return integ[(y1 + 1) * (w + 1) + x1 + 1] - integ[y0 * (w + 1) + x1 + 1] - integ[(y1 + 1) * (w + 1) + x0] + integ[y0 * (w + 1) + x0] > 0
         }
         val out = FloatArray(n) { Float.NaN }; val filled = BooleanArray(n)
+        val nbr = ArrayList<Float>()
         for (y in 0 until h) for (x in 0 until w) {
             val i = y * w + x
             if (!ar[i].isNaN()) { out[i] = ar[i]; continue }
@@ -109,9 +111,17 @@ object DepthCompletion {
             for ((dx, dy) in NB) { val xx = x + dx; val yy = y + dy
                 if (xx in 0 until w && yy in 0 until h) { val e = dense[yy * w + xx]; if (!e.isNaN() && abs(e - d) > p.maxEdgeJump * d) { edge = true; break } } }
             if (edge) continue
+            // consistency with local metric depth: a hole is only plausibly the same surface set as its neighbours
+            // (glass / see-through regions read very differently in the network and must stay empty)
+            nbr.clear()
+            for (yy in max(0, y - p.fillRadius)..min(h - 1, y + p.fillRadius) step 2) for (xx in max(0, x - p.fillRadius)..min(w - 1, x + p.fillRadius) step 2) {
+                val a = ar[yy * w + xx]; if (!a.isNaN()) nbr.add(a) }
+            if (nbr.isEmpty()) continue
+            nbr.sort(); val med = nbr[nbr.size / 2]
+            if (abs(d - med) > p.fillSlack * med) continue
             out[i] = d; filled[i] = true
         }
         return Result(out, filled, bestS, bestT, ratio, rms)
     }
-    private val NB = listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
+    private val NB = listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1, 2 to 0, -2 to 0, 0 to 2, 0 to -2)
 }

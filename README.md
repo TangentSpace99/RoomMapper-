@@ -45,6 +45,28 @@ fireplace, stove, dishwasher, fridge, etc. Openings are lifted by intersecting v
 **⋮ → Merge with another scan**: `StructureMerger` aligns rooms through a shared door/opening (width match, facing opposite,
 no floor overlap) and places the second scan in the first one's frame.
 
+## Virtual-house simulation (`core/src/test/.../sim`)
+Procedural houses (rect / L-shaped, open + closed doors, windows with glass dropout, furniture) are ray-cast from a guided
+scan path with an ARCore-style depth emulator (texture-dependent holes, range-dependent noise, flying pixels), VIO drift
+and loop closure, and an emulated MiDaS-style relative-depth stream (unknown affine, low-frequency error, 8% garbage frames).
+The full pipeline (`SubmapStore` -> `DepthFusion` -> `RoomAnalyzer`) is scored against ground truth:
+`SIM_HOUSES=30 ROOMMAPPER_CORE_ONLY=1 gradle :core:test --tests '*SimulationTest*' -i` prints the report.
+
+Results, 30 houses (sensor model is emulated, not measured; closed doors are flush and not geometrically detectable):
+
+| config | outline closed | area err (median/p90) | corner err | open-door recall | window recall | object recall |
+|---|---|---|---|---|---|---|
+| ideal poses | 93% | 0.3% / 0.8% | 1.8 cm | 73% | 95% | 98% |
+| drift + loop closure | 93% | 0.5% / 2.5% | 3.1 cm | 50% | 93% | 96% |
+| drift, no submaps | 90% | 1.0% / 100% | 11.2 cm | 54% | 91% | 93% |
+| drift + loop closure + learned-depth fill | 93% | 0.4% / 2.4% | 2.5 cm | 69% | 70% | 96% |
+
+Findings: submaps cut corner error ~3.6x and remove catastrophic outlines; learned-depth fill improves geometry and door
+recall but costs window recall (glass/outdoor depth); object category accuracy (~40%) is limited by size heuristics and
+solid-box furniture in the sim, so categories rely on the detector/AI pass. Scan path matters: facing only the walls
+yields ~25% object recall; turning around to look across the room is required (guidance should enforce it).
+No network is trained: the depth net is pretrained, and synthetic untextured renders would not transfer.
+
 ## Remaining limits vs. RoomPlan
 - No LiDAR: accuracy is ARCore depth quality (about ±3–5 cm at room scale; worse without a depth sensor).
 - Closed doors / curtained windows / fireplaces are only found with the AI pass (or the COCO detector for common furniture).

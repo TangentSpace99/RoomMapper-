@@ -40,8 +40,7 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
         val rawWalls = extractWalls(ps, floor, ceil)
         if (rawWalls.isEmpty()) return null
         val snapped = refineWithPoints(dropInnerParallel(snapOrientation(rawWalls)), ps, floor, ceil)
-        val closed = closeCorners(snapped)
-        val (loopWalls, polygon) = buildLoop(closed)
+        val (loopWalls, polygon) = closeLoop(snapped) ?: buildLoop(closeCorners(snapped))
         val h = ceil - floor
         val walls = loopWalls.mapIndexed { i, s ->
             val base = Wall("wall-$i", s.a, s.b, h)
@@ -285,6 +284,90 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
         return segs.mapIndexed { i, s -> Seg(moves[i to 0] ?: s.a, moves[i to 1] ?: s.b, s.inliers) }
     }
 
+    /**
+     * Global loop search on wall lines: depth-first over corner links (line intersections near the exit end of
+     * one wall and on/near the next wall); picks the cycle with the most supported wall length minus a
+     * penalty for bridged gaps. Dead-end stubs (e.g. a hallway seen through an open door) cannot close a
+     * cycle and are dropped instead of capturing a corner; walls overshooting a T-junction are trimmed.
+     */
+    internal fun closeLoop(segs: List<Seg>): Pair<List<Seg>, List<Vec2>>? {
+        val n = segs.size
+        if (n < 3 || n > 24) return null
+        val reach = max(p.cornerReach, 2.0)
+        class Link(val j: Int, val ej: Int, val x: Vec2, val gap: Double)
+        val links = Array(n) { Array(2) { ArrayList<Link>() } }
+        for (i in 0 until n) for (ei in 0..1) {
+            val e = if (ei == 0) segs[i].a else segs[i].b
+            for (j in 0 until n) {
+                if (j == i || abs(segs[i].dir.cross(segs[j].dir)) < 0.42) continue
+                val x = Geom.intersect(segs[i].a, segs[i].dir, segs[j].a, segs[j].dir) ?: continue
+                // x must lie beyond (or near) i's exit end, not inside i (that would reverse the wall)
+                if ((x - e).dot(if (ei == 0) segs[i].dir * -1.0 else segs[i].dir) < -0.15) continue
+                val gi = x.dist(e); if (gi > reach) continue
+                val dj = distToSeg(x, segs[j].a, segs[j].b)
+                if (dj > reach) continue
+                val tj = (x - segs[j].a).dot(segs[j].dir)
+                val inside = dj < 0.1 && tj > 0.2 && tj < segs[j].len - 0.2
+                for (ej in 0..1) {
+                    val entry = if (ej == 0) segs[j].a else segs[j].b
+                    val ge = x.dist(entry)
+                    if (inside) { if (ge < 0.5) continue } // keep >= 0.5 m of the wall after the junction
+                    else if (ge > dj + 1e-6 && ge > 0.15 + dj) continue // outside: enter at the nearer end only
+                    links[i][ei].add(Link(j, ej, x, gi + (if (inside) 0.0 else dj)))
+                }
+            }
+        }
+        // evidence for an edge = inliers of walls collinear with it (not of unrelated walls that merely pass nearby)
+        val coll = Array(n) { i -> segs.filter { t -> abs(segs[i].dir.cross(t.dir)) < 0.087 && abs((t.a - segs[i].a).dot(segs[i].dir.perp())) < 0.12 }
+            .flatMap { it.inliers }.distinct() }
+        fun evaluate(c: List<Vec2>, sg: List<Int>): Double {
+            val m = c.size
+            for (i in 0 until m) for (k in i + 1 until m) { // simple polygon only
+                if (k == i + 1 || (i == 0 && k == m - 1)) continue
+                if (Geom.segmentsIntersect(c[i], c[(i + 1) % m], c[k], c[(k + 1) % m])) return Double.NEGATIVE_INFINITY
+            }
+            var tot = 0.0
+            for (i in 0 until m) {
+                val a = c[i]; val b = c[(i + 1) % m]; val len = a.dist(b)
+                val ab = (b - a).norm(); val ev = coll[sg[i]].filter { distToSeg(it, a, b) <= 0.08 }.map { floor((it - a).dot(ab) / p.cell).toInt() }.distinct().size * p.cell
+                tot += min(ev, len) - max(0.0, len - ev)
+            }
+            return tot
+        }
+        var best: List<Triple<Int, Int, Vec2>>? = null; var bestScore = 0.0; var budget = 400_000
+        val used = BooleanArray(n)
+        val path = ArrayList<Triple<Int, Int, Vec2>>() // (seg, entry end, entry corner)
+        fun dfs(start: Int, startEntry: Int, cur: Int, exitEnd: Int, score: Double) {
+            if (budget-- <= 0) return
+            val cIn = path.last().third
+            for (l in links[cur][exitEnd]) {
+                val sc = score + cIn.dist(l.x) - 0.7 * l.gap
+                if (l.j == start && l.ej == startEntry && path.size >= 3) {
+                    val cand = ArrayList(path); cand[0] = Triple(start, startEntry, l.x)
+                    val poly = cand.map { it.third }
+                    if (abs(Geom.polygonArea(poly)) >= 1.0) { val v = evaluate(poly, cand.map { it.first }); if (v > bestScore) { bestScore = v; best = cand } }
+                    continue
+                }
+                if (used[l.j] || l.j == start) continue
+                used[l.j] = true; path.add(Triple(l.j, l.ej, l.x))
+                dfs(start, startEntry, l.j, 1 - l.ej, sc)
+                path.removeAt(path.size - 1); used[l.j] = false
+            }
+        }
+        for (s in 0 until n) for (entry in 0..1) {
+            used.fill(false); path.clear()
+            used[s] = true; path.add(Triple(s, entry, if (entry == 0) segs[s].a else segs[s].b))
+            dfs(s, entry, s, 1 - entry, 0.0)
+        }
+        val b = best ?: return null
+        val m = b.size
+        val out = ArrayList<Seg>()
+        for (k in 0 until m) out.add(Seg(b[k].third, b[(k + 1) % m].third, segs[b[k].first].inliers))
+        var loop: List<Seg> = out; var poly = out.map { it.a }
+        if (Geom.polygonArea(poly) < 0) { loop = out.reversed().map { Seg(it.b, it.a, it.inliers) }; poly = loop.map { it.a } }
+        return loop to poly
+    }
+
     /** Chain walls into the longest closed loop; returns CCW-directed walls and polygon, or all walls (inward-facing) if no loop. */
     internal fun buildLoop(segs: List<Seg>): Pair<List<Seg>, List<Vec2>> {
         val tol = 0.1
@@ -396,10 +479,11 @@ class RoomAnalyzer(private val p: AnalyzerParams = AnalyzerParams()) {
                 val bounded = (atWallEnd || (sideOcc(minU - 1) > 0.6 && sideOcc(maxU + 1) > 0.6))
                 if (!bounded) continue
                 var ev = 0; for (u in minU..maxU) ev += behind[u]
-                if (ev < 8) continue
+                // no see-through evidence: accept only a clean, fully bounded, door-sized hole
+                if (ev < 8 && !(dw in 0.6..1.3 && dh + y0 >= 1.8 && !touchesTop && ringOcc() >= 0.85)) continue
                 val kind = if (touchesTop || dw > 1.4 || dh > 2.6) OpeningKind.OPENING else OpeningKind.DOOR
                 found.add(Opening("", kind, minU * rc, (maxU + 1) * rc, 0.0, if (touchesTop) H else y0 + (maxV + 1) * rc,
-                    if (ev > 40) Confidence.HIGH else Confidence.MEDIUM))
+                    if (ev > 40) Confidence.HIGH else if (ev >= 8) Confidence.MEDIUM else Confidence.LOW))
                 openCells += cnt
             } else if (!touchesTop && !atWallEnd) {
                 if (bw < 0.3 || bw > 3.2 || bh < 0.3 || bh > 2.0 || y0 + minV * rc < 0.25 || fill < 0.85) continue
